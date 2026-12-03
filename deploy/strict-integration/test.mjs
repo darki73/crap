@@ -154,16 +154,27 @@ assert.ok(
 console.log(
   "PASS: compiled plugin, original model, one dispatch per message, streaming and sticky account",
 );
+const expectedCache5m = "6";
+const expectedCache1h = "4";
 let state;
 for (let i = 0; i < 30; i++) {
   state = await control("/state");
-  if (state.summary.events === 2 && state.journal.completed === 2) break;
+  // The spool delivers usage, journal entries and cache observations independently.
+  if (
+    state.summary.events === 2 &&
+    state.journal.completed === 2 &&
+    state.cache.fiveMinute === expectedCache5m &&
+    state.cache.oneHour === expectedCache1h
+  ) {
+    break;
+  }
   await delay(500);
 }
 console.log(
   "Accounting:",
   JSON.stringify({
     summary: state.summary,
+    cache: state.cache,
     journal: state.journal,
     coverage: state.coverage,
     quotas: state.quotas.map((q) => ({ windows: q.windows })),
@@ -172,8 +183,8 @@ console.log(
 assert.equal(state.summary.events, 2, "one usage record per request");
 assert.equal(state.summary.reportedTokens, "84", "correct token totals");
 assert.equal(state.journal.admitted, 2, "one admission record per request");
-assert.equal(state.cache.fiveMinute, "6");
-assert.equal(state.cache.oneHour, "4");
+assert.equal(state.cache.fiveMinute, expectedCache5m, "five-minute cache writes");
+assert.equal(state.cache.oneHour, expectedCache1h, "one-hour cache writes");
 assert.equal(state.policy.mode, "live", "exercise migrated live legacy policy");
 const boundAccount = credentials.find((c) =>
   requests[0].auth.includes(
