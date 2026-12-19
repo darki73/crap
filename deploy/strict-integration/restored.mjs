@@ -1,3 +1,4 @@
+import { hasMessageStop } from "./completion.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -41,7 +42,7 @@ const r = await fetch("http://gateway:8319/v1/messages", {
   }),
 });
 assert.equal(r.status, 200, "resumed inference succeeds after strict restore");
-assert.match(await r.text(), /message_stop/);
+assert.ok(hasMessageStop(await r.text()), "restored stream must complete");
 let after;
 for (let i = 0; i < 40; i++) {
   after = await state();

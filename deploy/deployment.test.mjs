@@ -1,11 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { hasMessageStop } from "./strict-integration/completion.mjs";
 import {
   deploymentFile,
   validateBackupDeployment,
   validateStrictContainers,
   validateImageOverride,
 } from "./deployment.mjs";
+
+test("stream errors and content mentioning message_stop do not complete a response", () => {
+  const error =
+    'event: error\ndata: {"type":"error","error":{"type":"api_error","message":"upstream stream closed before message_stop"}}\n\n';
+  const content =
+    'data: {"type":"content_block_delta","delta":{"text":"message_stop"}}\n\n';
+  assert.equal(hasMessageStop(error), false);
+  assert.equal(hasMessageStop(content + error), false);
+  assert.equal(hasMessageStop('data: {"type":"message_stop"'), false);
+  assert.equal(
+    hasMessageStop(
+      content + 'event: message_stop\r\ndata: {"type":"message_stop"}\r\n\r\n',
+    ),
+    true,
+  );
+});
 
 test("public backups select strict deployment and cannot activate legacy archives", () => {
   assert.match(deploymentFile("strict", "crap"), /compose\.yaml$/);

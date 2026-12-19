@@ -1,3 +1,4 @@
+import { hasMessageStop } from "./completion.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -139,7 +140,7 @@ r = await send("family", { stream: true });
 raw = await r.text();
 assert.equal(r.status, 200, raw);
 assert.ok(
-  raw.includes("message_stop"),
+  hasMessageStop(raw),
   `stream must finish with message_stop: ${raw.slice(0, 4000)}`,
 );
 const requests = (await (await fetch("http://provider:8080")).json()).filter(
@@ -344,18 +345,21 @@ await fetch("http://provider:8080", {
 const held = await send("family", { stream: true });
 assert.equal(held.status, 200);
 const reader = held.body.getReader();
-assert.ok((await reader.read()).value?.length);
+const firstChunk = (await reader.read()).value;
+assert.ok(firstChunk?.length);
 const interrupted = (async () => {
-  let text = "";
+  const decoder = new TextDecoder();
+  let text = decoder.decode(firstChunk, { stream: true });
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      text += new TextDecoder().decode(value);
+      text += decoder.decode(value, { stream: true });
     }
   } catch {}
+  text += decoder.decode();
   assert.ok(
-    !text.includes("message_stop"),
+    !hasMessageStop(text) && !/^event:[ \t]*message_stop[ \t]*\r?$/m.test(text),
     "must not fabricate successful completion",
   );
 })();
@@ -392,7 +396,7 @@ for (const stream of [false, true]) {
   });
   const text = await response.text();
   assert.equal(response.status, 200, text.slice(0, 600));
-  if (stream) assert.ok(text.includes("message_stop"));
+  if (stream) assert.ok(hasMessageStop(text));
   else assert.equal(JSON.parse(text).usage.input_tokens, 10);
   const calls = await (await fetch("http://provider:8080")).json();
   assert.equal(
@@ -487,7 +491,7 @@ for (const encoding of ["identity", "gzip"]) {
   const text = (compressed ? gunzipSync(wire.body) : wire.body).toString(
     "utf8",
   );
-  assert.ok(text.includes("message_stop"), "decoded stream must complete");
+  assert.ok(hasMessageStop(text), "decoded stream must complete");
 }
 console.log(
   "PASS: identity and gzip-negotiated streams preserve response encoding and completion",
