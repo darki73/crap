@@ -2,7 +2,7 @@
 FROM scratch AS source-audit
 COPY . /
 
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS tailnet-build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS tailnet-build
 WORKDIR /src
 COPY tailnet-gateway/ ./
 RUN CGO_ENABLED=0 go build -o /tailnet-gateway . && CGO_ENABLED=0 go build -o /lan-gateway ./cmd/lan-gateway
