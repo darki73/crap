@@ -163,11 +163,11 @@ func TestDatabaseContracts(t *testing.T) {
 		if _, err := AppendUsage(ctx, pool, e); err != nil {
 			t.Fatal(err)
 		}
-		p := Price{Provider: e.Provider, Model: e.Model, EffectiveFrom: e.StartedAt, InputRate: "3", CacheReadRate: "0.3", CacheWriteRate: "3.75", OutputRate: "15", ReasoningRate: "15", Note: "Synthetic test rates, not real prices"}
+		p := Price{Provider: e.Provider, Model: e.Model, EffectiveFrom: e.StartedAt.Add(-time.Second), InputRate: "3", CacheReadRate: "0.3", CacheWriteRate: "3.75", OutputRate: "15", ReasoningRate: "15", Note: "Synthetic test rates, not real prices"}
 		if err := AddPrice(ctx, pool, p); err != nil {
 			t.Fatal(err)
 		}
-		if err := EstimateUnpriced(ctx, pool); err != nil {
+		if err := EstimateForPrice(ctx, pool, p); err != nil {
 			t.Fatal(err)
 		}
 		var amount, kind string
@@ -178,11 +178,14 @@ func TestDatabaseContracts(t *testing.T) {
 			t.Fatalf("unexpected cost %s %s", amount, kind)
 		}
 		p.InputRate = "9"
-		p.EffectiveFrom = e.StartedAt.Add(-time.Second)
+		p.EffectiveFrom = e.StartedAt
 		if err := AddPrice(ctx, pool, p); err != nil {
 			t.Fatal(err)
 		}
-		if err := EstimateUnpriced(ctx, pool); err != nil {
+		if err := EstimateForPrice(ctx, pool, p); err != nil {
+			t.Fatal(err)
+		}
+		if err := CatchUpEstimates(ctx, pool); err != nil {
 			t.Fatal(err)
 		}
 		var preserved string
@@ -208,7 +211,7 @@ func TestDatabaseContracts(t *testing.T) {
 		if err := AddPrice(ctx, pool, p); err != nil {
 			t.Fatal(err)
 		}
-		if err := EstimateUnpriced(ctx, pool, e.EventID); err != nil {
+		if err := EstimateEvent(ctx, pool, e.EventID); err != nil {
 			t.Fatal(err)
 		}
 		var n int
@@ -221,7 +224,7 @@ func TestDatabaseContracts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := EstimateUnpriced(ctx, pool, e.EventID); err != nil {
+		if err := EstimateResponse(ctx, pool, ref); err != nil {
 			t.Fatal(err)
 		}
 		var amount, basis string
@@ -246,7 +249,7 @@ func TestDatabaseContracts(t *testing.T) {
 		if _, err := AppendUsage(ctx, pool, e); err != nil {
 			t.Fatal(err)
 		}
-		if err := EstimateUnpriced(ctx, pool, e.EventID); err != nil {
+		if err := EstimateEvent(ctx, pool, e.EventID); err != nil {
 			t.Fatal(err)
 		}
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM affinity_router.cost_estimates WHERE event_id=$1", e.EventID).Scan(&n); err != nil || n != 1 {
@@ -259,7 +262,7 @@ func TestDatabaseContracts(t *testing.T) {
 		if _, err := AppendUsage(ctx, pool, e); err != nil {
 			t.Fatal(err)
 		}
-		if err := EstimateUnpriced(ctx, pool, e.EventID); err != nil {
+		if err := EstimateEvent(ctx, pool, e.EventID); err != nil {
 			t.Fatal(err)
 		}
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM affinity_router.cost_estimates WHERE event_id=$1", e.EventID).Scan(&n); err != nil || n != 0 {

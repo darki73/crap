@@ -2,18 +2,22 @@ package control
 
 import (
 	"bytes"
-	"cliproxy-affinity-router/identity"
-	"cliproxy-affinity-router/policy"
-	"cliproxy-affinity-router/storage"
 	"context"
+	"crypto/rand"
 	"encoding/json"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"fmt"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"cliproxy-affinity-router/identity"
+	"cliproxy-affinity-router/policy"
+	"cliproxy-affinity-router/storage"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestControlIntegration(t *testing.T) {
@@ -97,4 +101,89 @@ func TestControlIntegration(t *testing.T) {
 	if strings.Contains(out.Body.String(), rawID) {
 		t.Fatal("raw account identity leaked")
 	}
+
+	t.Run("pricing scope and recovery", func(t *testing.T) {
+		ctx := t.Context()
+		s.MaintenanceFile = filepath.Join(t.TempDir(), "maintenance.lock")
+		post := func(path string, value any) {
+			t.Helper()
+			if resp := call("POST", path, value, s.Token); resp.Code != 200 {
+				t.Fatalf("%s: %d %s", path, resp.Code, resp.Body.String())
+			}
+		}
+		assertPriced := func(event storage.UsageEvent, want bool) {
+			t.Helper()
+			var got bool
+			if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM affinity_router.cost_estimates WHERE event_id=$1)", event.EventID).Scan(&got); err != nil || got != want {
+				t.Fatalf("event %s priced=%t, want %t: %v", event.EventID, got, want, err)
+			}
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		price := storage.Price{Model: id, Provider: "claude", ServiceTier: "auto", EffectiveFrom: now,
+			InputRate: "4", CacheReadRate: "0.2", CacheWrite5mRate: "5", CacheWrite1hRate: "8",
+			OutputRate: "20", ReasoningRate: "20", Note: "Synthetic rate"}
+		post("/prices", price)
+		zero, five := int64(0), int64(5)
+		event := func(ref string) storage.UsageEvent {
+			var raw [16]byte
+			if _, err := rand.Read(raw[:]); err != nil {
+				t.Fatal(err)
+			}
+			return storage.UsageEvent{
+				EventID: fmt.Sprintf("%x-%x-%x-%x-%x", raw[:4], raw[4:6], raw[6:8], raw[8:10], raw[10:]), RequestID: "request", ReplicaID: "replica", ClientID: "client", AccountID: id,
+				Provider: price.Provider, Model: price.Model, ServiceTier: price.ServiceTier, ResponseRef: &ref,
+				StartedAt: now, FinishedAt: now, Outcome: "succeeded", Quality: "complete",
+				InputUncached: &zero, CacheRead: &zero, CacheWrite: &five,
+				OutputNonReasoning: &zero, OutputReasoning: &zero, ReportedTotal: &five,
+			}
+		}
+		observation := func(ref string) storage.CacheObservation {
+			return storage.CacheObservation{ResponseRef: ref, CacheWrite: 5, CacheWrite5m: 3, CacheWrite1h: 2}
+		}
+
+		// Simulate a stopped handler after both writes but before estimating.
+		missed := event("v1:missed-" + id)
+		if _, err := storage.AppendUsage(ctx, pool, missed); err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.AppendCacheObservation(ctx, pool, observation(*missed.ResponseRef)); err != nil {
+			t.Fatal(err)
+		}
+
+		a := event("v1:shared-" + id)
+		b := event(*a.ResponseRef)
+		post("/usage", a)
+		post("/usage", b)
+		assertPriced(a, false)
+		post("/cache-observations", observation(*a.ResponseRef))
+		assertPriced(a, true)
+		assertPriced(b, true)
+		assertPriced(missed, false)
+
+		c := event("v1:early-" + id)
+		post("/cache-observations", observation(*c.ResponseRef))
+		post("/usage", c)
+		assertPriced(c, true)
+		assertPriced(missed, false)
+
+		d := event(*c.ResponseRef)
+		d.ServiceTier = "standard"
+		post("/usage", d)
+		assertPriced(d, false)
+		price.ServiceTier = d.ServiceTier
+		post("/prices", price)
+		assertPriced(d, true)
+		assertPriced(missed, false)
+
+		post("/maintenance", map[string]bool{"paused": true})
+		if err := s.catchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertPriced(missed, false)
+		post("/maintenance", map[string]bool{"paused": false})
+		if err := s.catchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertPriced(missed, true)
+	})
 }

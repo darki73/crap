@@ -54,6 +54,18 @@ included allowance, extra usage, regional pricing, taxes, promotions and other
 provider-specific billing rules can differ. CRAP cannot determine what a provider
 charged solely from the price catalog or Claude Code's “API Usage Billing” label.
 
+## When estimates appear
+
+Usage delivery checks one event. A cache observation checks every event sharing
+its response reference, regardless of arrival order. The observed cache-write
+total must match the usage event before CRAP can use the duration breakdown.
+A new rate checks only its provider, model and service tier from its effective
+date onward. Existing estimates stay unchanged.
+
+Control checks the full history for missed estimates in the background at startup
+and one hour after each pass. Checks pause during database maintenance. A missing
+rate or conflicting cache totals can still leave a complete event unpriced.
+
 ## Completeness and recovery
 
 Lifecycle and usage observations share an opaque full-trace reference. The ledger

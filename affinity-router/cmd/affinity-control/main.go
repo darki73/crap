@@ -1,17 +1,18 @@
 package main
 
 import (
-	"cliproxy-affinity-router/control"
-	"cliproxy-affinity-router/storage"
 	"context"
 	"encoding/hex"
-	"github.com/jackc/pgx/v5/pgxpool"
-	log "github.com/sirupsen/logrus"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+
+	"cliproxy-affinity-router/control"
+	"cliproxy-affinity-router/storage"
+	"github.com/jackc/pgx/v5/pgxpool"
+	log "github.com/sirupsen/logrus"
 )
 
 func main() {
@@ -51,6 +52,9 @@ func run() error {
 		}
 		api.MaintenanceFile = filepath.Join(filepath.Dir(executable), "affinity-maintenance.lock")
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go api.RunPricingCatchUp(workerCtx)
 	server := &http.Server{Addr: addr, Handler: api.Handler()}
 	go func() {
 		<-ctx.Done()

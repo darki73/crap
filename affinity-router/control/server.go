@@ -35,6 +35,39 @@ type Pick struct {
 	Candidates []policy.Candidate `json:"candidates"`
 }
 
+// Call with the maintenance lock held so a pause drains background writes too.
+func (s *Server) paused() bool {
+	if s.MaintenanceFile == "" {
+		return false
+	}
+	_, err := os.Stat(s.MaintenanceFile)
+	return !os.IsNotExist(err)
+}
+
+func (s *Server) catchUp(ctx context.Context) error {
+	s.maintenance.RLock()
+	defer s.maintenance.RUnlock()
+	if s.paused() {
+		return nil
+	}
+	return storage.CatchUpEstimates(ctx, s.Pool)
+}
+
+// RunPricingCatchUp repairs missed estimates off the request path. Wait an hour
+// after each pass, including failures, so slow scans never run back to back.
+func (s *Server) RunPricingCatchUp(ctx context.Context) {
+	for ctx.Err() == nil {
+		if err := s.catchUp(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("Pricing catch-up failed, retrying in one hour")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
+		}
+	}
+}
+
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -57,11 +90,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.maintenance.RLock()
 		defer s.maintenance.RUnlock()
-		if s.MaintenanceFile != "" {
-			if _, err := os.Stat(s.MaintenanceFile); !os.IsNotExist(err) {
-				respond(w, 503, map[string]string{"error": "database migration maintenance is active"})
-				return
-			}
+		if s.paused() {
+			respond(w, 503, map[string]string{"error": "database migration maintenance is active"})
+			return
 		}
 		var result any = map[string]bool{"ok": true}
 		var err error
@@ -124,7 +155,7 @@ func (s *Server) Handler() http.Handler {
 				_, err = storage.AppendUsage(r.Context(), s.Pool, e)
 			}
 			if err == nil {
-				err = storage.EstimateUnpriced(r.Context(), s.Pool, e.EventID)
+				err = storage.EstimateEvent(r.Context(), s.Pool, e.EventID)
 			}
 		case "POST /cache-observations":
 			var observation storage.CacheObservation
@@ -133,7 +164,7 @@ func (s *Server) Handler() http.Handler {
 				err = storage.AppendCacheObservation(r.Context(), s.Pool, observation)
 			}
 			if err == nil {
-				err = storage.EstimateUnpriced(r.Context(), s.Pool)
+				err = storage.EstimateResponse(r.Context(), s.Pool, observation.ResponseRef)
 			}
 		case "POST /prices":
 			var price storage.Price
@@ -142,7 +173,7 @@ func (s *Server) Handler() http.Handler {
 				err = storage.AddPrice(r.Context(), s.Pool, price)
 			}
 			if err == nil {
-				err = storage.EstimateUnpriced(r.Context(), s.Pool)
+				err = storage.EstimateForPrice(r.Context(), s.Pool, price)
 			}
 		case "POST /journal":
 			var e storage.JournalEvent

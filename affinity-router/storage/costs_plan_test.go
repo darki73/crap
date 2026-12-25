@@ -1,0 +1,72 @@
+package storage
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestEstimateResponsePlan(t *testing.T) {
+	pool := testPool(t)
+	ctx := t.Context()
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	// Exercise the actual INSERT on a nearly fully priced ledger. Leave only
+	// the last event unpriced and give it a matching cache observation.
+	_, err = tx.Exec(ctx, `
+        SET LOCAL work_mem = '4MB';
+        INSERT INTO affinity_router.price_versions
+            (provider,model,effective_from,input_rate,cache_read_rate,cache_write_5m_rate,cache_write_1h_rate,output_rate,reasoning_rate,note)
+            VALUES ('claude','plan-fixture',now(),4,0.2,5,8,20,20,'Synthetic rate');
+        INSERT INTO affinity_router.usage_events
+            (event_id,request_id,replica_id,account_id,client_id,provider,model,started_at,finished_at,
+             outcome,quality,input_uncached,cache_read,cache_write,output_non_reasoning,output_reasoning,reported_total,response_ref)
+            SELECT gen_random_uuid(),i::text,'replica','account','client','claude','plan-fixture',now(),now(),
+                   'succeeded','complete',10,20,5,7,0,42,'v1:plan-' || i FROM generate_series(1,30000) i;
+        INSERT INTO affinity_router.cost_estimates(event_id,price_id,kind,usd)
+            SELECT e.event_id,p.id,'api_equivalent',0 FROM affinity_router.usage_events e
+            JOIN affinity_router.price_versions p ON e.model=p.model
+            WHERE e.model='plan-fixture' AND e.response_ref <> 'v1:plan-30000';
+        INSERT INTO affinity_router.cache_observations SELECT 'v1:plan-' || i,5,3,2 FROM generate_series(1,30000) i;
+        ANALYZE affinity_router.usage_events;
+        ANALYZE affinity_router.cache_observations;
+        ANALYZE affinity_router.cost_estimates;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+estimateResponseSQL, "v1:plan-30000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	inserted := false
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(line)
+		if strings.TrimSpace(line) == "Tuples Inserted: 1" {
+			inserted = true
+		}
+		if strings.Contains(line, "Seq Scan on usage_events") || strings.Contains(line, "Seq Scan on cost_estimates") ||
+			strings.Contains(line, "temp read=") || strings.Contains(line, "temp written=") {
+			t.Errorf("unexpected scan or spill: %s", line)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !inserted {
+		t.Fatal("expected the observation to price one event")
+	}
+}
