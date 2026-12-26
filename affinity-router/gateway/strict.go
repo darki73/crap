@@ -174,7 +174,7 @@ func (s *StrictGate) Public() http.Handler {
 			s.models(w, r, client)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
+		body, err := readMessage(w, r)
 		if err != nil {
 			strictError(w, 413, "crap_request_size", "Request exceeds the supported size.", 0)
 			return
@@ -687,6 +687,26 @@ func (s *StrictGate) accountRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(raw)
+}
+
+// net/http enforces the declared request length. Allocate once for large
+// known-length messages. Never trust the declaration to exceed the hard cap.
+func readMessage(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if r.ContentLength > maxBody {
+		return nil, errors.New("request exceeds size limit")
+	}
+	src := http.MaxBytesReader(w, r.Body, maxBody)
+	if r.ContentLength < 64<<10 {
+		return io.ReadAll(src)
+	}
+	body := make([]byte, int(r.ContentLength))
+	if _, err := io.ReadFull(src, body); err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(src, make([]byte, 1)); err != io.EOF {
+		return nil, errors.New("unexpected message length")
+	}
+	return body, nil
 }
 
 type messageEnvelope struct {

@@ -162,3 +162,15 @@ func TestStrictExecutionDoesNotRunLegacyScheduler(t *testing.T) {
 		t.Fatalf("legacy selection changed: %#v, calls=%d", result, calls)
 	}
 }
+
+func TestStrictInterceptRetainsOnlyOpaqueCorrelation(t *testing.T) {
+	r := &Runtime{Key: []byte(strings.Repeat("k", 32)), Replica: "test"}
+	raw := []byte(`{"TraceID":"00000000-0000-4000-8000-000000000001","Headers":{"X-Crap-Execution":["ticket"],"Authorization":["private"]},"Body":"not-base64"}`)
+	if _, err := r.Handle("request.intercept_before", raw); err != nil {
+		t.Fatal(err)
+	}
+	v, ok := r.strictTraces.LoadAndDelete("ticket")
+	if !ok || *v.(*string) != *r.traceRef("00000000-0000-4000-8000-000000000001") {
+		t.Fatal("lost trace correlation")
+	}
+}

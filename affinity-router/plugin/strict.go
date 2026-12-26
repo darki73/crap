@@ -174,8 +174,8 @@ func (r *Runtime) handleStrict(method string, raw []byte) (any, error) {
 		return map[string]any{"Payload": []byte(response.Body), "Headers": http.Header{"Content-Type": []string{"application/json"}}}, nil
 	}
 	journal := storage.JournalEvent{ID: grant.ID, ReplicaID: r.Replica, Model: grant.Model, StartedAt: time.Now().UTC()}
-	if value, ok := r.strictTraces.Load(ticket); ok {
-		journal.TraceRef = r.traceRef(value.(Intercept).TraceID)
+	if value, ok := r.strictTraces.LoadAndDelete(ticket); ok {
+		journal.TraceRef = value.(*string)
 	}
 	if err := r.call("/journal", journal, nil); err != nil {
 		return nil, &ExecutionError{503, "crap_ledger_unavailable", "Routing ledger is unavailable"}
@@ -278,7 +278,7 @@ func (t *claudeTerminal) observe(chunk []byte) {
 		}
 		line := bytes.TrimSpace(t.pending[:i])
 		t.pending = t.pending[i+1:]
-		if !bytes.HasPrefix(line, []byte("data:")) {
+		if !bytes.HasPrefix(line, []byte("data:")) || (!bytes.Contains(line, []byte("message_stop")) && !bytes.Contains(line, []byte("\\u"))) {
 			continue
 		}
 		var event struct {

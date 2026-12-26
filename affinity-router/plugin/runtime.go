@@ -3,8 +3,6 @@
 package plugin
 
 import (
-	"golang.org/x/sync/errgroup"
-
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,6 +24,7 @@ import (
 	"cliproxy-affinity-router/identity"
 	"cliproxy-affinity-router/policy"
 	"cliproxy-affinity-router/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 type Runtime struct {
@@ -64,8 +63,6 @@ type Usage struct {
 type Intercept struct {
 	RequestID, TraceID, Model, Outcome string
 	Headers                            http.Header
-	Body                               []byte
-	Metadata                           map[string]any
 	StartedAt, CompletedAt             time.Time
 }
 type Schedule struct {
@@ -370,7 +367,12 @@ func (r *Runtime) Handle(method string, raw []byte) (any, error) {
 		}
 		if ticket := req.Headers.Get("X-Crap-Execution"); ticket != "" {
 			if method == "request.intercept_before" {
-				r.strictTraces.Store(ticket, req)
+				// A rejected outer request may never reach the executor. Keep
+				// only the opaque reference until claim or expiry.
+				if ref := r.traceRef(req.TraceID); ref != nil {
+					r.strictTraces.Store(ticket, ref)
+					time.AfterFunc(5*time.Minute, func() { r.strictTraces.CompareAndDelete(ticket, ref) })
+				}
 			}
 			return map[string]any{}, nil
 		}

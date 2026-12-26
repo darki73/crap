@@ -62,3 +62,19 @@ func BenchmarkGrantWrite(b *testing.B) {
 		})
 	}
 }
+
+func TestReadLargeMessage(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 1<<20)
+	for _, length := range []int64{int64(len(body)), -1, 1 << 19, 2 << 20, maxBody + 1} {
+		req := httptest.NewRequest("POST", "/", bytes.NewReader(body))
+		req.ContentLength = length
+		got, err := readMessage(httptest.NewRecorder(), req)
+		if length == -1 || length == int64(len(body)) {
+			if err != nil || !bytes.Equal(got, body) {
+				t.Fatal("message changed", length, err)
+			}
+		} else if err == nil {
+			t.Fatal("invalid length accepted", length)
+		}
+	}
+}
