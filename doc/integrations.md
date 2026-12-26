@@ -48,6 +48,29 @@ Notifications mask account emails and identify quota windows/reset times. A low
 quota episode is deduplicated; small drift in a reported reset must not generate a
 new notification every five minutes. Recovery or a new window can allow a new alert.
 
+## Claude promotions and resets
+
+In **Quota & Limits**, choose **Open Claude Usage** and check which account
+is signed in. **Check availability** shows a published offer that might apply
+to the account's plan. Confirm the multiplier or enter your remaining resets
+and save the reminder. Use **Track offer** for an offer missing from the list
+or to reopen one you dismissed. Dates use your browser's time zone.
+
+Claude's quota feed does not expose a reliable inventory of offers. Built-in
+suggestions come from a calendar shipped with CRAP and can miss new campaigns.
+Redeem resets in Claude and update the count in CRAP afterward. Choose **Stop
+tracking** after the last one. Reminders never change routing or quota calculations.
+
+Enable **Claude Promotions & Resets** in Telegram preferences to get alerts for
+new suggestions, tracked offers and changes to tracked counts. CRAP reminds you
+when a boost has 48 hours left or a reset has 7 days, 24 hours or 2 hours left.
+A fresh, exhausted Fable window can also trigger a reminder about a Fable offer.
+If several deadlines have passed, only the most urgent one is sent.
+
+For offers missing from the calendar, optionally enable **Check Claude Usage**.
+This sends one Telegram reminder per workspace after three days without an offer
+alert, with a direct link to Claude Usage. Both reminder options start off.
+
 ## Links that work outside the server
 
 Telegram dashboard links follow the active access configuration, including the

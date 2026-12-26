@@ -9,7 +9,7 @@ import {
   dashboardAddress,
   notificationCandidates,
 } from "./integrations.mjs";
-import { accountLabels } from "./account-labels.mjs";
+import { accountLabels, quotaClaimKey } from "./account-labels.mjs";
 import { createHash } from "node:crypto";
 
 const key = "ab".repeat(32),
@@ -703,4 +703,245 @@ test("LAN settings persist without contacting providers and retain the public pr
       f.manager.action("lan/configure", { ...lan, apiOrigin: address }),
     );
   }
+});
+
+test("benefit alerts are private, opt-in, deduplicated across restarts and skip missed reminder stages", async () => {
+  const hour = 3600_000,
+    start = Date.parse("2026-12-01T00:00:00Z");
+  const file = {
+    id: "private-name",
+    provider: "claude",
+    auth_index: "index",
+    email: "alice@example.com",
+  };
+  const key = quotaClaimKey("claude", file.id);
+  const usage = {
+    inventoryCheckedAt: start,
+    windows: [],
+    benefits: [
+      { kind: "fable", count: 3, expiresAt: start + 10 * 24 * hour },
+      { kind: "boost", count: 2, expiresAt: start + 10 * 24 * hour },
+    ],
+  };
+  let state = {
+    telegram: { alerts: {} },
+    trackedBenefits: { [key]: usage.benefits },
+    quotaRefreshClaims: { [key]: { result: usage } },
+  };
+  function check(time) {
+    const u = state.quotaRefreshClaims[key].result;
+    u.checkedAt = u.inventoryCheckedAt = time;
+    return notificationCandidates(state, {}, [file], time);
+  }
+  assert.deepEqual(check(start), []);
+  state.telegram.alerts.benefits = true;
+  const first = check(start);
+  assert.equal(first.length, 2);
+  assert.ok(
+    first.every(
+      (a) =>
+        a.page === "usage" &&
+        a.kind === "benefits" &&
+        a.text.includes("a•••@e•••") &&
+        !JSON.stringify(a).includes(file.id),
+    ),
+  );
+  state = JSON.parse(JSON.stringify(state));
+  assert.deepEqual(check(start + hour), []);
+  const reminders = check(start + 3 * 24 * hour);
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].text, /7 days/);
+  assert.deepEqual(check(start + 3 * 24 * hour + 1), []);
+  assert.match(check(start + 8 * 24 * hour)[0].text, /48h/);
+  assert.match(check(start + 9 * 24 * hour)[0].text, /24h/);
+  assert.match(check(start + 10 * 24 * hour - 2 * hour)[0].text, /2h/);
+  assert.deepEqual(check(start + 10 * 24 * hour), []);
+});
+test("Fable exhaustion alerts need a fresh window and an active reset", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const file = { provider: "claude", auth_index: "test" };
+  const win = {
+    label: "Weekly · Fable",
+    used: 100,
+    observedAt: now - 3600000,
+    resetAt: now + 5 * 3600000,
+  };
+  const reset = { kind: "fable", count: 2, expiresAt: now + 20 * 86400000 };
+  const usage = { inventoryCheckedAt: now, windows: [win], benefits: [reset] };
+  const state = {
+    telegram: { alerts: { benefits: true } },
+    trackedBenefits: { [quotaClaimKey("claude", "test")]: [reset] },
+    quotaRefreshClaims: {
+      [quotaClaimKey("claude", "test")]: { result: usage },
+    },
+  };
+  const check = () => notificationCandidates(state, {}, [file], now);
+  assert.doesNotMatch(check()[0].text, /used up/);
+  win.observedAt = now;
+  assert.match(check()[0].text, /used up/);
+  assert.deepEqual(check(), []);
+  reset.count = 1;
+  assert.match(check()[0].text, /decreased/);
+  reset.count = 0;
+  const cleared = check()[0];
+  assert.match(cleared.text, /cleared/);
+  assert.deepEqual(check(), []);
+  reset.count = 1;
+  const resumed = check()[0];
+  assert.match(resumed.text, /Reset tracked/);
+  assert.notEqual(cleared.key, resumed.key);
+  file.disabled = true;
+  reset.count = 2;
+  assert.deepEqual(check(), []);
+});
+
+test("a Telegram rate limit cannot replay an expired offer after restart", async () => {
+  const f = fixture();
+  await f.connect();
+  const file = { provider: "claude", auth_index: "alpha" };
+  f.config.fetcher = async () => Response.json({ files: [file] });
+  const d = await f.store.load();
+  d.data.trackedBenefits = {
+    [quotaClaimKey("claude", "alpha")]: [
+      { kind: "boost", count: 2, expiresAt: f.time + 60_000 },
+    ],
+  };
+  await f.store.save(d);
+  await f.manager.action("telegram/preferences", {
+    enabled: true,
+    threshold: 20,
+    digestHour: 9,
+    alerts: { benefits: true },
+  });
+  f.restart();
+  f.setFail(new TelegramError("limited", 120));
+  await f.manager.tick();
+  assert.equal(f.sendCount, 1);
+  f.advance(121_000);
+  f.restart();
+  f.setFail(null);
+  await f.manager.tick();
+  assert.equal(f.sendCount, 1);
+  assert.equal((await f.manager.status()).deliveries[0].status, "superseded");
+});
+
+test("calendar suggestions expire and tracking is scoped to one enabled account", async () => {
+  const f = fixture();
+  const file = { id: "one", provider: "claude", auth_index: "index" };
+  const other = { id: "two", provider: "claude", auth_index: "other" };
+  f.config.fetcher = async (url) => {
+    assert.equal(url.pathname, "/v8/management/credentials");
+    return Response.json({ files: [file, other] });
+  };
+  f.restart();
+  const d = await f.store.load();
+  d.data.quotaRefreshClaims = {
+    [quotaClaimKey("claude", file.id)]: { result: { plan: "Ultra" } },
+  };
+  await f.store.save(d);
+  const read = (account = file, plan = "Ultra") =>
+    f.manager.benefits(account, plan);
+  assert.deepEqual(await read(), []);
+  f.advance(Date.parse("2026-12-22T00:00:00Z") - f.time);
+  const offers = await read();
+  assert.deepEqual(
+    offers.map((b) => b.kind),
+    ["full", "boost", "fable"],
+  );
+  assert.ok(offers.every((b) => b.suggested));
+  assert.deepEqual(
+    (await read(file, "Pro")).map((b) => b.kind),
+    ["full", "boost"],
+  );
+  assert.deepEqual(await read(file, "Unknown"), []);
+  f.advance(Date.parse("2026-12-25T07:59:00Z") - f.time);
+  const [boost, reset] = await read();
+  assert.equal(boost.count, 2);
+  assert.equal(reset.count, 0);
+  const save = (count, extra = {}) =>
+    f.manager.action("benefits/save", {
+      authIndex: file.auth_index,
+      kind: reset.kind,
+      expiresAt: reset.expiresAt,
+      count,
+      ...extra,
+    });
+  await assert.rejects(save(-1), /quantity/);
+  await assert.rejects(save(3, { expiresAt: f.time }), /expiry/);
+  await assert.rejects(save(3, { authIndex: "unknown" }), /enabled Claude/);
+  const result = await save(3);
+  f.restart();
+  assert.deepEqual(result.benefits, await read());
+  assert.equal(result.benefits[1].count, 3);
+  assert.equal((await read(other))[1].suggested, true);
+  assert.equal((await save(0)).benefits[1].count, 0);
+  assert.equal((await save(2)).benefits[1].count, 2);
+  file.disabled = true;
+  await assert.rejects(save(1), /enabled Claude/);
+  f.advance(reset.expiresAt - f.time);
+  assert.deepEqual(await read(), []);
+  assert.deepEqual(f.calls, []);
+});
+
+test("a fresh passive Fable signal can trigger a reminder without a new quota poll", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const file = { provider: "claude", auth_index: "abc" };
+  const key = quotaClaimKey("claude", "abc");
+  const s = {
+    telegram: { alerts: { benefits: true } },
+    quotaRefreshClaims: {
+      [key]: {
+        result: { plan: "Ultra", checkedAt: now - 3600000, windows: [] },
+      },
+    },
+  };
+  const check = () => notificationCandidates(s, {}, [file], now);
+  assert.match(check()[0].text, /Check eligibility/);
+  file.quota = {
+    observed_at: new Date(now).toISOString(),
+    signals: { "anthropic-ratelimit-unified-7d_oi-utilization": "1" },
+  };
+  assert.match(check()[0].text, /Fable allowance used up/);
+  assert.deepEqual(check(), []);
+});
+
+test("offer review is optional, workspace-wide, and waits three days across restarts", async () => {
+  const f = fixture();
+  await f.connect();
+  const files = ["a", "b"].map((auth_index) => ({
+    auth_index,
+    provider: "claude",
+  }));
+  f.config.fetcher = async () => Response.json({ files });
+  f.restart();
+  const configure = (offerReview) =>
+    f.manager.action("telegram/preferences", {
+      enabled: true,
+      threshold: 20,
+      digestHour: 9,
+      alerts: { offerReview },
+    });
+  await configure(true);
+  await f.manager.tick();
+  const interval = 3 * 86400_000;
+  f.advance(interval - 1);
+  f.restart();
+  await f.manager.tick();
+  assert.equal(f.sendCount, 0);
+  f.advance(1);
+  await f.manager.tick();
+  assert.equal(f.sendCount, 1);
+  const payload = f.calls.at(-1).payload;
+  assert.match(payload.text, /Check Claude Usage/);
+  assert.equal(
+    payload.reply_markup.inline_keyboard.at(-1)[0].url,
+    "https://claude.ai/settings/usage",
+  );
+  f.advance(15_000);
+  await f.manager.tick();
+  assert.equal(f.sendCount, 1);
+  await configure(false);
+  f.advance(interval);
+  await f.manager.tick();
+  assert.equal(f.sendCount, 1);
 });

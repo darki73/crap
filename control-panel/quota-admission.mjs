@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { quotaClaimKey } from "./account-labels.mjs";
+import { randomUUID } from "node:crypto";
 import { createIntegrationStore } from "./integrations.mjs";
 
 // Atomic PostgreSQL-backed admission shared by panel replicas. A crash retains
@@ -19,9 +20,7 @@ export function createQuotaAdmission({ store, now = Date.now }) {
   }
   return {
     begin(account, provider) {
-      const id = createHash("sha256")
-        .update(JSON.stringify([provider, account]))
-        .digest("hex");
+      const id = quotaClaimKey(provider, account);
       return update((claims) => {
         const old = claims[id];
         if (old?.nextAttemptAt > now())

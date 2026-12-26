@@ -1,3 +1,4 @@
+import { ClaudeBenefits } from "@/components/ClaudeBenefits";
 import { Paginated } from "@/components/Paginated";
 import { useEffect, useState } from "react";
 import {
@@ -554,6 +555,36 @@ export function UsagePage({
                                   </p>
                                 )}
                               </div>
+                              {provider === "claude" &&
+                                !credential.disabled &&
+                                credential.auth_index &&
+                                data[identity(credential)]?.benefits && (
+                                  <ClaudeBenefits
+                                    authIndex={credential.auth_index}
+                                    label={maskEmails(
+                                      credential.email || credential.name,
+                                    )}
+                                    onSaved={(benefits) =>
+                                      setData((previous) => ({
+                                        ...previous,
+                                        [identity(credential)]: {
+                                          ...previous[identity(credential)],
+                                          benefits,
+                                        },
+                                      }))
+                                    }
+                                    items={
+                                      data[identity(credential)]?.benefits ?? []
+                                    }
+                                    now={now}
+                                  />
+                                )}
+                              {data[identity(credential)]
+                                ?.benefitsUnavailable && (
+                                <p className="quiet text-xs lg:col-span-2">
+                                  Offer reminders are temporarily unavailable.
+                                </p>
+                              )}
                             </article>
                           ))}
                         </section>

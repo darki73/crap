@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, createHash } from "node:crypto";
 
 const maskEmails = (value) =>
   value.replace(/[^\s<>/@]+@[^\s<>/@]+/g, (email) => {
@@ -34,4 +34,11 @@ export function accountLabels(files, hexKey) {
     if (label) labels[id] = label;
   }
   return labels;
+}
+
+// Keep the same opaque lookup key across polling and notification workers.
+export function quotaClaimKey(provider, account) {
+  return createHash("sha256")
+    .update(JSON.stringify([provider, account]))
+    .digest("hex");
 }

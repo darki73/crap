@@ -221,3 +221,26 @@ test("collector inspects local headers every 15 seconds without extra provider c
   assert.equal(saved[0].windows[0].used, 1);
   stop();
 });
+
+test("reminders stay outside shared quota results and never trigger extra provider requests", async () => {
+  const f = fixture();
+  const read = createAccountUsageReader(f.options);
+  const index = "private-auth-index";
+  const [collector, ui] = await Promise.all([
+    read(index),
+    read(index, {
+      readBenefits: async (file, plan) => [file.auth_index, plan],
+    }),
+  ]);
+  assert.deepEqual(ui.benefits, [index, "Pro"]);
+  assert.equal(collector.benefits, undefined);
+  const fallback = await read(index, {
+    readBenefits: async () => {
+      throw new Error("store unavailable");
+    },
+  });
+  assert.equal(fallback.benefitsUnavailable, true);
+  assert.deepEqual(fallback.windows, collector.windows);
+  assert.equal((await read(index)).benefits, undefined);
+  assert.deepEqual(f.calls, ["usage", "profile"]);
+});

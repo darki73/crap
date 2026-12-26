@@ -260,3 +260,96 @@ it("manual usage refresh requests provider revalidation and explains cooldown", 
   );
   expect(screen.queryByText("5-hour window")).toBeNull();
 });
+
+it("shows scoped benefits only on enabled Claude accounts and hides expired ones", async () => {
+  const now = Date.now();
+  vi.spyOn(apiModule, "api").mockResolvedValue({
+    windows: [{ label: "Weekly window", used: 14 }],
+    checkedAt: now,
+    inventoryCheckedAt: now,
+    plan: "Ultra",
+    benefits: [
+      { kind: "boost", count: 2, expiresAt: now + 3600_000 },
+      { kind: "fable", count: 3, expiresAt: now + 86400_000 },
+      { kind: "weekly", count: 1, expiresAt: now - 1 },
+    ],
+  });
+  const account = {
+    ...codex,
+    provider: "claude",
+    id: "active",
+    auth_index: "enabled",
+    quota: undefined,
+  };
+  render(
+    <UsagePage
+      {...props}
+      credentials={[
+        account,
+        { ...account, id: "disabled", disabled: true, auth_index: "disabled" },
+        { ...codex, auth_index: "codex" },
+      ]}
+    />,
+  );
+  expect(await screen.findByText("2× usage")).toBeTruthy();
+  expect(screen.getByText(/Fable resets · 3/)).toBeTruthy();
+  expect(screen.queryByText(/Weekly reset/)).toBeNull();
+  expect(
+    screen
+      .getByRole("link", { name: /Open Claude Usage/ })
+      .getAttribute("href"),
+  ).toBe("https://claude.ai/settings/usage");
+  expect(screen.getAllByText("86% left").length).toBeGreaterThan(0);
+});
+
+it("requires an explicit reset count and lets the owner stop tracking", async () => {
+  const now = Date.now(),
+    expiresAt = now + 10 * 86400_000;
+  const offer = { kind: "fable", count: 0, expiresAt };
+  vi.spyOn(apiModule, "api").mockResolvedValue({
+    windows: [],
+    plan: "Ultra",
+    checkedAt: now,
+    benefits: [{ ...offer, suggested: true }],
+  });
+  const save = vi
+    .spyOn(apiModule, "write")
+    .mockResolvedValueOnce({ benefits: [{ ...offer, count: 3 }] })
+    .mockResolvedValueOnce({ benefits: [offer] });
+  render(
+    <UsagePage
+      {...props}
+      credentials={[
+        {
+          ...codex,
+          provider: "claude",
+          auth_index: "enabled",
+          quota: undefined,
+        },
+      ]}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Fable reset offer/ }),
+  );
+  const input = screen.getByLabelText("Resets remaining") as HTMLInputElement;
+  expect(input.value).toBe("");
+  expect(input.validity.valueMissing).toBe(true);
+  fireEvent.change(input, { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save reminder" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Fable resets · 3/ }),
+  );
+  expect(save).toHaveBeenCalledWith("/integrations/benefits/save", "POST", {
+    ...offer,
+    authIndex: "enabled",
+    count: 3,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Stop tracking" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Track offer" }));
+  expect(save).toHaveBeenLastCalledWith("/integrations/benefits/save", "POST", {
+    ...offer,
+    authIndex: "enabled",
+  });
+  expect(screen.getByText(/Resume a dismissed reminder/)).toBeTruthy();
+});

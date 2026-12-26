@@ -157,7 +157,7 @@ export function createAccountUsageReader({
   };
   return async function readAccountUsage(
     authIndex,
-    { refreshPlan = false, refreshUsage = false } = {},
+    { refreshPlan = false, refreshUsage = false, readBenefits } = {},
   ) {
     const requestedAt = now();
     const credentials = await management("/credentials");
@@ -166,10 +166,31 @@ export function createAccountUsageReader({
     );
     if (!credential)
       throw new Error("Select a connected account to read usage.");
+    async function withBenefits(result) {
+      if (
+        !readBenefits ||
+        credential.provider !== "claude" ||
+        credential.disabled
+      )
+        return result;
+      try {
+        return {
+          ...result,
+          benefits: await readBenefits(credential, result.plan),
+        };
+      } catch {
+        return { ...result, benefitsUnavailable: true };
+      }
+    }
     if (pending.has(authIndex)) {
-      if (!refreshPlan && !refreshUsage) return pending.get(authIndex);
+      if (!refreshPlan && !refreshUsage)
+        return withBenefits(await pending.get(authIndex));
       await pending.get(authIndex);
-      return readAccountUsage(authIndex, { refreshPlan, refreshUsage });
+      return readAccountUsage(authIndex, {
+        refreshPlan,
+        refreshUsage,
+        readBenefits,
+      });
     }
     const read = async () => {
       const key = createHash("sha256")
@@ -483,10 +504,10 @@ export function createAccountUsageReader({
         : refreshUsage && (result.inventoryCheckedAt ?? -1) < requestedAt
           ? result.nextAttemptAt
           : undefined;
-    return {
+    return withBenefits({
       ...result,
       refreshDeferredUntil: deferredUntil > now() ? deferredUntil : undefined,
-    };
+    });
   };
 }
 

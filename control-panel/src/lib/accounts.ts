@@ -16,7 +16,17 @@ export type UsageWindow = {
   resetAt?: number;
   status?: string;
 };
+export type Benefit = {
+  suggested?: boolean;
+  article?: string;
+  kind: "boost" | "fable" | "weekly" | "session" | "full";
+  count: number;
+  expiresAt: number;
+};
 export type LiveUsage = {
+  benefits?: Benefit[];
+  benefitsUnavailable?: boolean;
+  inventoryCheckedAt?: number;
   source?: string;
   windows: UsageWindow[];
   plan?: string;

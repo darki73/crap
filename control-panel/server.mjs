@@ -478,6 +478,7 @@ export function createPanelServer({
             return json(
               200,
               await readAccountUsage(authIndex, {
+                readBenefits: integrations?.benefits,
                 refreshPlan: url.searchParams.get("refresh_plan") === "1",
                 refreshUsage: url.searchParams.get("refresh_usage") === "1",
               }),

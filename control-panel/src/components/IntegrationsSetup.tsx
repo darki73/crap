@@ -85,6 +85,8 @@ export function IntegrationsSetup({
     [alerts, setAlerts] = useState<Record<string, boolean>>({
       account: true,
       quota: true,
+      benefits: false,
+      offerReview: false,
       service: true,
       daily: false,
     }),
@@ -574,6 +576,16 @@ export function IntegrationsSetup({
                       "quota",
                       "Quota Running Low",
                       "Uses existing quota observations; adds no provider quota requests.",
+                    ],
+                    [
+                      "benefits",
+                      "Claude Promotions & Resets",
+                      "Get reminders for published offers and ones you track, including when Fable runs out. Check availability and redeem in Claude.",
+                    ],
+                    [
+                      "offerReview",
+                      "Check Claude Usage",
+                      "One reminder every three days to look for offers missing from CRAP’s calendar. Other offer alerts restart the timer.",
                     ],
                     [
                       "service",

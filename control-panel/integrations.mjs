@@ -11,7 +11,16 @@ import { createInterface } from "node:readline";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { privateDirectory } from "./database-transfer.mjs";
-import { accountDisplayLabel, accountLabels } from "./account-labels.mjs";
+import {
+  accountDisplayLabel,
+  accountLabels,
+  quotaClaimKey,
+} from "./account-labels.mjs";
+import {
+  benefitNotifications,
+  listBenefits,
+  trackBenefit,
+} from "./claude-benefits.mjs";
 import { localAPIOrigin } from "./local-api-origin.mjs";
 
 const defaults = () => ({
@@ -33,7 +42,14 @@ const defaults = () => ({
     token: "",
     username: "",
     chatId: "",
-    alerts: { account: true, quota: true, service: true, daily: false },
+    alerts: {
+      account: true,
+      quota: true,
+      benefits: false,
+      offerReview: false,
+      service: true,
+      daily: false,
+    },
     threshold: 20,
     digestHour: 9,
   },
@@ -458,6 +474,9 @@ function quotaAlertKey(s, account, window, observed, now, low, text, hasLabel) {
   }
   return low ? key : null;
 }
+function isOfferNotice(event) {
+  return event.kind === "benefits" || event.kind === "offerReview";
+}
 export function notificationCandidates(s, summary, files, now, labels = {}) {
   const result = [],
     prefs = s.telegram,
@@ -516,6 +535,26 @@ export function notificationCandidates(s, summary, files, now, labels = {}) {
         });
       }
     }
+  if (prefs.alerts.benefits)
+    result.push(...benefitNotifications(s, files, now));
+  if (
+    prefs.alerts.offerReview &&
+    files?.some((f) => f.provider === "claude" && f.auth_index && !f.disabled)
+  ) {
+    // A campaign reminder already prompts a visit. Keep one timer per workspace.
+    if (!s.nextOfferReview || result.some((x) => x.kind === "benefits")) {
+      s.nextOfferReview = now + 72 * 3600000;
+    } else if (now >= s.nextOfferReview) {
+      result.push({
+        kind: "offerReview",
+        page: "usage",
+        key: "offerReview:" + s.nextOfferReview,
+        expiresAt: now + 24 * 3600000,
+        text: "CRAP · Check Claude Usage\nLook for new usage boosts or free resets in each account. Add any offers you find to Quota & Limits.",
+      });
+      s.nextOfferReview = now + 72 * 3600000;
+    }
+  }
   if (prefs.alerts.account)
     for (const account of files || []) {
       if (
@@ -636,10 +675,19 @@ export function createIntegrations({
       );
     leaseUntil = now() + 60_000;
   }
-  async function enqueue(d, event) {
+  function enqueue(d, event) {
     const key = digest(event.key);
     if (d.data.seen[key]) return;
     const id = randomUUID();
+    if (event.benefitId) {
+      for (const pending of d.data.outbox) {
+        if (
+          pending.status === "pending" &&
+          pending.benefitId === event.benefitId
+        )
+          pending.status = "superseded";
+      }
+    }
     d.data.seen[key] = now();
     d.data.outbox.push({
       id,
@@ -654,7 +702,6 @@ export function createIntegrations({
       .filter(([, time]) => now() - time < 32 * 86400_000)
       .slice(-500);
     d.data.seen = Object.fromEntries(entries);
-    await store.save(d);
   }
   async function deliver(d) {
     const s = d.data,
@@ -666,6 +713,19 @@ export function createIntegrations({
         "Delivery was interrupted; it will not be resent automatically.";
     }
     if (unknown.length) await store.save(d);
+    // A delayed message can become obsolete while Telegram is rate limited.
+    let expired = false;
+    for (const pending of s.outbox) {
+      if (
+        isOfferNotice(pending) &&
+        pending.status === "pending" &&
+        (pending.expiresAt <= now() || !t.alerts[pending.kind])
+      ) {
+        pending.status = "superseded";
+        expired = true;
+      }
+    }
+    if (expired) await store.save(d);
     const event = s.outbox.find(
       (x) => x.status === "pending" && x.nextAt <= now(),
     );
@@ -679,12 +739,16 @@ export function createIntegrations({
       text: event.text,
       link_preview_options: { is_disabled: true },
     };
+    const buttons = [];
     if (base)
-      payload.reply_markup = {
-        inline_keyboard: [
-          [{ text: "Open Control Room", url: `${base}/#${event.page}` }],
-        ],
-      };
+      buttons.push([
+        { text: "Open Control Room", url: base + "/#" + event.page },
+      ]);
+    if (isOfferNotice(event))
+      buttons.push([
+        { text: "Open Claude Usage", url: "https://claude.ai/settings/usage" },
+      ]);
+    if (buttons.length) payload.reply_markup = { inline_keyboard: buttons };
     try {
       await telegram(t.token, "sendMessage", payload);
       event.status = "sent";
@@ -795,8 +859,9 @@ export function createIntegrations({
             page: "diagnostics",
             text: "CRAP · Proxy unavailable\nThe proxy failed consecutive health checks. Open Diagnostics to review it.",
           });
+        // Save alert transitions and their pending deliveries atomically.
+        for (const event of candidates) enqueue(d, event);
         await store.save(d);
-        for (const event of candidates) await enqueue(d, event);
       }
       await deliver(d);
       return delay;
@@ -826,6 +891,15 @@ export function createIntegrations({
     }
   }
   return {
+    async benefits(file, plan) {
+      const { data } = await loaded();
+      return listBenefits(
+        data,
+        quotaClaimKey("claude", file.id || file.name || file.auth_index),
+        plan,
+        now(),
+      );
+    },
     async status() {
       const d = await loaded();
       return {
@@ -841,6 +915,31 @@ export function createIntegrations({
         const d = await loaded(),
           s = d.data;
         switch (name) {
+          case "benefits/save": {
+            const files = (await proxy("credentials")).files || [];
+            const file = files.find(
+              (f) =>
+                f.provider === "claude" &&
+                !f.disabled &&
+                f.auth_index &&
+                f.auth_index === input.authIndex,
+            );
+            if (!file) throw new Error("Choose an enabled Claude account.");
+            const account = quotaClaimKey(
+              "claude",
+              file.id || file.name || file.auth_index,
+            );
+            trackBenefit(s, account, input, now());
+            await store.save(d);
+            return {
+              benefits: listBenefits(
+                s,
+                account,
+                s.quotaRefreshClaims?.[account]?.result?.plan,
+                now(),
+              ),
+            };
+          }
           case "lan/configure": {
             const secureOrigin = (value) => {
               const u = new URL(String(value || "").trim());
@@ -997,14 +1096,24 @@ export function createIntegrations({
               threshold: input.threshold,
               digestHour: input.digestHour,
               alerts: Object.fromEntries(
-                ["account", "quota", "service", "daily"].map((k) => [
-                  k,
-                  !!input.alerts?.[k],
-                ]),
+                [
+                  "account",
+                  "quota",
+                  "benefits",
+                  "offerReview",
+                  "service",
+                  "daily",
+                ].map((k) => [k, !!input.alerts?.[k]]),
               ),
             };
-            if (!s.telegram.enabled)
-              s.outbox = s.outbox.filter((x) => x.status !== "pending");
+            if (!s.telegram.enabled || !s.telegram.alerts.offerReview)
+              delete s.nextOfferReview;
+            s.outbox = s.outbox.filter(
+              (x) =>
+                x.status !== "pending" ||
+                (s.telegram.enabled &&
+                  (!isOfferNotice(x) || s.telegram.alerts[x.kind])),
+            );
             await store.save(d);
             break;
           }
@@ -1012,15 +1121,17 @@ export function createIntegrations({
             if (!s.telegram.chatId)
               throw new Error("Pair your private chat first.");
             await lease();
-            await enqueue(d, {
+            enqueue(d, {
               key: `test:${randomUUID()}`,
               kind: "test",
               page: "setup",
               text: "CRAP · Test notification\nYour private Telegram chat is connected to the control room.",
             });
+            await store.save(d);
             await deliver(d);
             break;
           case "telegram/disconnect":
+            delete s.nextOfferReview;
             s.telegram = { ...defaults().telegram };
             s.pair = null;
             s.outbox = [];
