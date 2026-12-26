@@ -232,3 +232,34 @@ it("bounds request history and keeps pricing ahead of the growing list", async (
   expect(screen.getByText("model-10")).toBeTruthy();
   expect(screen.queryByText("model-0")).toBeNull();
 });
+
+it("only counts fresh queue heartbeats and hides stale counts after disconnect", async () => {
+  const stale = {
+    seen_at: new Date(Date.now() - 60_000).toISOString(),
+    pending_events: 3359,
+    rejected_events: 2,
+  };
+  const api = vi
+    .spyOn(apiModule, "api")
+    .mockResolvedValueOnce({
+      ...state,
+      pluginRegistered: true,
+      plugins: [
+        stale,
+        {
+          seen_at: new Date().toISOString(),
+          pending_events: 4,
+          rejected_events: 0,
+        },
+      ],
+    })
+    .mockResolvedValue({ ...state, pluginRegistered: true, plugins: [stale] });
+  render(<Affinity view="ledger" />);
+  expect(
+    await screen.findByText(/Delivery queue: 4 pending · 0 rejected/),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByText("Refresh ledger"));
+  expect(await screen.findByText(/Disconnected/)).toBeTruthy();
+  expect(screen.queryByText(/Delivery queue/)).toBeNull();
+  expect(api).toHaveBeenCalledTimes(2);
+});

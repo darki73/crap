@@ -148,6 +148,12 @@ export function Affinity({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [localTab, setLocalTab] = useState<"routing" | "ledger">("routing");
+  // A restarted pod leaves its last heartbeat behind. Only live replicas own a queue.
+  const now = Date.now();
+  const livePlugins =
+    data?.plugins.filter((p) => Date.parse(p.seen_at) > now - 30_000) ?? [];
+  const pending = livePlugins.reduce((n, p) => n + p.pending_events, 0);
+  const rejected = livePlugins.reduce((n, p) => n + p.rejected_events, 0);
   const tab = view ?? localTab;
   const setTab = onViewChange ?? setLocalTab;
   const account = (id: string) =>
@@ -262,25 +268,19 @@ export function Affinity({
                 </Button>
               ))}
             <span className="text-xs text-muted-foreground">
-              {data.pluginRegistered &&
-              data.plugins.some(
-                (p) => Date.now() - Date.parse(p.seen_at) < 30000,
-              )
+              {data.pluginRegistered && livePlugins.length
                 ? "Plugin connected"
-                : "No recent plugin heartbeat"}
+                : "Disconnected · No recent plugin heartbeat"}
             </span>
             <span className="ml-auto text-xs text-muted-foreground">
               Updates every 15 seconds
             </span>
           </div>
-          {data.plugins.some(
-            (p) => p.rejected_events > 0 || p.pending_events > 0,
-          ) && (
+          {(pending > 0 || rejected > 0) && (
             <p className="mb-4 text-sm text-amber-300">
-              Delivery queue:{" "}
-              {data.plugins.reduce((n, p) => n + p.pending_events, 0)} pending ·{" "}
-              {data.plugins.reduce((n, p) => n + p.rejected_events, 0)}{" "}
-              rejected. Rejected events are retained for inspection.
+              Delivery queue: {pending} pending · {rejected} rejected.
+              {rejected > 0 &&
+                " Check the delivery spool for rejected events or storage errors."}
             </p>
           )}
           {tab === "routing" && draft ? (
