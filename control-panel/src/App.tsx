@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { api, errorMessage, type Config, type Credential } from "@/lib/api";
 import { ErrorNotice, Pending } from "@/components/shared";
 import { Overview } from "@/pages/Overview";
-import { Setup } from "@/pages/Setup";
 import { Providers } from "@/pages/Providers";
 import { UsagePage } from "@/pages/Usage";
 import { Affinity } from "@/pages/Affinity";
@@ -30,6 +29,9 @@ import {
   rememberPersonalUseGuide,
 } from "@/components/PersonalUseGuide";
 
+const Setup = lazy(() =>
+  import("@/pages/Setup").then(({ Setup }) => ({ default: Setup })),
+);
 const Configuration = lazy(() =>
   import("@/pages/Configuration").then((module) => ({
     default: module.Configuration,
@@ -216,11 +218,13 @@ function Workspace({ onOpenGuide }: { onOpenGuide: () => void }) {
             </div>
           )}
           {page === "setup" ? (
-            <Setup
-              connected={connected}
-              accountCount={credentials.length}
-              navigate={navigate}
-            />
+            <Suspense fallback={<Pending>Loading setup…</Pending>}>
+              <Setup
+                connected={connected}
+                accountCount={credentials.length}
+                navigate={navigate}
+              />
+            </Suspense>
           ) : page === "affinity" || page === "ledger" ? (
             <div key={page} className="animate-enter">
               <Affinity
