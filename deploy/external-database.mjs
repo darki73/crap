@@ -180,7 +180,7 @@ DO $$ DECLARE item record; BEGIN
  END LOOP;
  FOR item IN SELECT p.oid::regprocedure AS signature FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE n.nspname='affinity_router' AND p.prokind='f' AND NOT p.prosecdef
- AND p.proname IN ('record_usage','record_costs','record_journal','record_cache','add_tokens') LOOP
+ AND p.proname IN ('record_usage','record_costs','record_journal','record_cache','add_tokens','queue_estimates','dequeue_estimates') LOOP
  EXECUTE format('ALTER FUNCTION %s OWNER TO ${roles.migrate}',item.signature);
  END LOOP;
 END $$;`,

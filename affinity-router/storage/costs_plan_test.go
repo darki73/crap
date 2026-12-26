@@ -43,30 +43,48 @@ func TestEstimateResponsePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+estimateResponseSQL, "v1:plan-30000")
-	if err != nil {
+	var remaining int
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM affinity_router.pending_estimates q JOIN affinity_router.usage_events e USING(event_id) WHERE model='plan-fixture'").Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatal("pending set", remaining, err)
+	}
+	if _, err = tx.Exec(ctx, "SAVEPOINT before_price"); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	inserted := false
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
+	for _, q := range []struct {
+		sql string
+		arg any
+	}{{estimateResponseSQL, "v1:plan-30000"}, {pendingBatch + nextBatch, nil}} {
+		rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+q.sql, q.arg)
+		if err != nil {
 			t.Fatal(err)
 		}
-		t.Log(line)
-		if strings.TrimSpace(line) == "Tuples Inserted: 1" {
-			inserted = true
+		defer rows.Close()
+		inserted := false
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			t.Log(line)
+			if strings.TrimSpace(line) == "Tuples Inserted: 1" {
+				inserted = true
+			}
+			if strings.Contains(line, "Seq Scan on usage_events") || strings.Contains(line, "Seq Scan on cost_estimates") ||
+				strings.Contains(line, "temp read=") || strings.Contains(line, "temp written=") {
+				t.Errorf("unexpected scan or spill: %s", line)
+			}
 		}
-		if strings.Contains(line, "Seq Scan on usage_events") || strings.Contains(line, "Seq Scan on cost_estimates") ||
-			strings.Contains(line, "temp read=") || strings.Contains(line, "temp written=") {
-			t.Errorf("unexpected scan or spill: %s", line)
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if !inserted {
-		t.Fatal("expected the observation to price one event")
+		if !inserted {
+			t.Fatal("expected exactly one inserted price")
+		}
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM affinity_router.pending_estimates q JOIN affinity_router.usage_events e USING(event_id) WHERE model='plan-fixture'").Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatal("priced key remained queued", remaining, err)
+		}
+		if _, err = tx.Exec(ctx, "ROLLBACK TO before_price"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
