@@ -8,6 +8,7 @@
     "auth.openai.com",
     "cert-manager.io",
     "chatgpt.com",
+    "claude.ai",
     "cloudnative-pg.io",
     "core.telegram.org",
     "doc.traefik.io",
@@ -22,6 +23,7 @@
     "polar.sh",
     "registry.npmjs.org",
     "security-tracker.debian.org",
+    "support.claude.com",
     "t.me",
     "tailwindcss.com",
     "tidelift.com",
@@ -49,6 +51,18 @@
     "kubernetes.default.svc"
   ],
   "reviewed": [
+    {
+      "file": "affinity-router/storage/costs.go",
+      "kind": "identifier-literal",
+      "fingerprint": "90e416310ddf2ae99b1ed92f56d2a50c3acfd2e74b318235122ed42c01de22c0",
+      "reason": "The nil UUID supplies the lower bound for the first page of pending estimates."
+    },
+    {
+      "file": "affinity-router/storage/costs_plan_test.go",
+      "kind": "identifier-literal",
+      "fingerprint": "84cea5b1c4b9e33c90b58174caa0430e8d2b52b8bf5cf146b3e4d3ca4c2018c3",
+      "reason": "The synthetic event at index 256 verifies pricing advances beyond the first batch."
+    },
     {
       "file": "affinity-router/cmd/affinity-gateway/main.go",
       "kind": "infrastructure-host",
