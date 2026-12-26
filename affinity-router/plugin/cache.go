@@ -28,7 +28,7 @@ type cacheResponse struct {
 func (r *Runtime) observeCache(req cacheResponse) error {
 	// Ordinary token deltas have no cache counters. Keep the full parser
 	// for escaped JSON keys and case-insensitive field names.
-	if !bytes.Contains(req.Body, []byte("\\u")) && !bytes.Contains(req.Body, []byte("cache_creation")) && !bytes.Contains(bytes.ToLower(req.Body), []byte("cache_creation")) {
+	if !bytes.Contains(req.Body, []byte("\\u")) && !bytes.Contains(req.Body, []byte("_5")) {
 		return nil
 	}
 	ref := r.responseRef(req.ResponseHeaders)
