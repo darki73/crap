@@ -49,7 +49,7 @@ func TestIntegrationPersistenceAndLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if _, errRestore := pool.Exec(ctx, "UPDATE affinity_router.integrations SET version=$1,encrypted=$2,lease_owner='',lease_until='-infinity' WHERE singleton", original.Version, original.Encrypted); errRestore != nil {
+		if _, errRestore := pool.Exec(ctx, "UPDATE affinity_router.integrations SET version=$1,encrypted=$2,claims=$3,alerts=$4,lease_owner='',lease_until='-infinity' WHERE singleton", original.Version, original.Encrypted, original.Claims, original.Alerts); errRestore != nil {
 			t.Error(errRestore)
 		}
 	}()
@@ -59,6 +59,17 @@ func TestIntegrationPersistenceAndLease(t *testing.T) {
 	}
 	if saved.Version != original.Version+1 {
 		t.Fatal("revision did not advance")
+	}
+	claims := strings.Repeat("claims", 9)
+	alerts := strings.Repeat("alerts", 9)
+	if _, err = s.saveIntegrations(ctx, integrationDocument{Version: saved.Version, Claims: claims}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.saveIntegrations(ctx, integrationDocument{Version: saved.Version + 1, Alerts: alerts}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.integrations(ctx); err != nil || got.Encrypted != saved.Encrypted || got.Claims != claims || got.Alerts != alerts || got.Version != saved.Version+2 {
+		t.Fatal("patch overwrote another encrypted field", err)
 	}
 	if _, err = s.saveIntegrations(ctx, integrationDocument{Version: original.Version, Encrypted: strings.Repeat("stale-fixture", 8)}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("concurrent overwrite was accepted")

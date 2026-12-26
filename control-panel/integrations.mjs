@@ -882,7 +882,8 @@ export function createIntegrations({
       const delay = s.pair ? 2_000 : 15_000;
       if (!maintenance) return delay;
       if (s.telegram.enabled && s.telegram.token && s.telegram.chatId) {
-        const current = new Date(now());
+        const observed = now();
+        const current = new Date(observed);
         const due =
           s.telegram.alerts.daily &&
           current.getUTCHours() >= s.telegram.digestHour &&
@@ -890,19 +891,28 @@ export function createIntegrations({
         const summary =
           due || s.telegram.alerts.quota ? await store.summary(!!due) : {};
         let files = [];
-        try {
-          files = (await proxy("credentials")).files || [];
-          s.healthFailures = 0;
-          s.outage = null;
-        } catch {
-          s.healthFailures++;
-          if (!s.outage) s.outage = now();
+        const alerts = s.telegram.alerts;
+        if (
+          alerts.quota ||
+          alerts.service ||
+          alerts.account ||
+          alerts.benefits ||
+          alerts.offerReview
+        ) {
+          try {
+            files = (await proxy("credentials")).files || [];
+            s.healthFailures = 0;
+            s.outage = null;
+          } catch {
+            s.healthFailures = Math.min(2, s.healthFailures + 1);
+            if (!s.outage) s.outage = now();
+          }
         }
         const candidates = notificationCandidates(
           s,
           summary,
           files,
-          now(),
+          observed,
           accountLabels(files, identityKey),
         );
         if (s.telegram.alerts.service && s.healthFailures >= 2)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -21,7 +22,7 @@ func (s *Server) integrations(ctx context.Context) (integrationDocument, error) 
 }
 func (s *Server) saveIntegrations(ctx context.Context, d integrationDocument) (integrationDocument, error) {
 	size := len(d.Encrypted) + len(d.Claims) + len(d.Alerts)
-	if size == 0 || size > 263168 {
+	if size == 0 || size > (256<<10)+1024 {
 		return d, errors.New("invalid integration patch size")
 	}
 	for _, blob := range []string{d.Encrypted, d.Claims, d.Alerts} {
@@ -32,7 +33,11 @@ func (s *Server) saveIntegrations(ctx context.Context, d integrationDocument) (i
 	if d.Version < 0 {
 		return d, errors.New("invalid encrypted integration configuration")
 	}
-	err := s.Pool.QueryRow(ctx, `UPDATE affinity_router.integrations SET version=version+1,encrypted=COALESCE(NULLIF($1,''),encrypted), claims=COALESCE(NULLIF($3,''),claims),alerts=COALESCE(NULLIF($4,''),alerts) WHERE singleton AND version=$2 RETURNING version`, d.Encrypted, d.Version, d.Claims, d.Alerts).Scan(&d.Version)
+	err := s.Pool.QueryRow(ctx, `UPDATE affinity_router.integrations SET version=version+1,
+ encrypted=COALESCE(NULLIF($1,''),encrypted),
+ claims=COALESCE(NULLIF($3,''),claims),
+ alerts=COALESCE(NULLIF($4,''),alerts)
+ WHERE singleton AND version=$2 RETURNING version`, d.Encrypted, d.Version, d.Claims, d.Alerts).Scan(&d.Version)
 	return d, err
 }
 func (s *Server) integrationLease(ctx context.Context, owner string) (map[string]bool, error) {

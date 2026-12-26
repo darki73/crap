@@ -983,3 +983,38 @@ test("legacy encrypted state splits atomically and unchanged worker ticks write 
   assert.deepEqual(Object.keys(patches[1]).sort(), ["claims", "version"]);
   assert.equal((await store.load()).data.quotaRefreshClaims.a, 2);
 });
+
+test("digest-only worker reads the ledger once per due day and skips credential polling", async () => {
+  const f = fixture();
+  await f.connect();
+  await f.manager.action("telegram/preferences", {
+    enabled: true,
+    threshold: 20,
+    digestHour: 10,
+    alerts: { daily: true },
+    dashboardAddress: "",
+  });
+  let lookups = 0;
+  f.config.fetcher = async () => {
+    lookups++;
+    throw Error("unexpected inventory lookup");
+  };
+  const reads = [];
+  const summary = f.store.summary;
+  f.store.summary = async (daily) => {
+    reads.push(daily);
+    return summary();
+  };
+  f.restart();
+  await f.manager.tick();
+  assert.deepEqual(reads, []);
+  f.advance(3600_000);
+  await f.manager.tick();
+  f.advance(15_000);
+  await f.manager.tick();
+  assert.deepEqual(reads, [true]);
+  f.advance(86400_000);
+  await f.manager.tick();
+  assert.deepEqual(reads, [true, true]);
+  assert.equal(lookups, 0);
+});
