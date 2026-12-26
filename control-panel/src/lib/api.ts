@@ -39,12 +39,45 @@ export type Usage = Record<
   string,
   Record<string, { success: number; failed: number }>
 >;
+// Only share the read-only workspace status within this tab. No persistent
+// storage, credential/config caching or cross-workspace keys.
+let statusRead: { promise: Promise<unknown>; expires: number } | undefined;
+function sharedStatus() {
+  if (!statusRead || statusRead.expires <= Date.now()) {
+    const entry = { expires: Infinity, promise: readJSON("/integrations", {}) };
+    statusRead = entry;
+    entry.promise.then(
+      () => {
+        entry.expires = Date.now() + 750;
+      },
+      () => {
+        if (statusRead === entry) statusRead = undefined;
+      },
+    );
+  }
+  return statusRead.promise;
+}
+
+async function readJSON(path: string, options: RequestInit) {
+  const response = await apiResponse(path, options);
+  return response.json().catch(() => null);
+}
 export async function api<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const response = await apiResponse(path, options);
-  return (await response.json().catch(() => null)) as T;
+  if (
+    path !== "/integrations" ||
+    Object.keys(options).some((key) => key !== "signal")
+  )
+    return (await readJSON(path, options)) as T;
+  for (;;) {
+    options.signal?.throwIfAborted();
+    const pending = sharedStatus();
+    const data = await pending;
+    options.signal?.throwIfAborted();
+    if (statusRead?.promise === pending) return structuredClone(data) as T;
+  }
 }
 export async function apiResponse(path: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers);
@@ -55,7 +88,14 @@ export async function apiResponse(path: string, options: RequestInit = {}) {
     !headers.has("Content-Type")
   )
     headers.set("Content-Type", "application/json");
-  const response = await fetch(`/api${path}`, { ...options, headers });
+  const invalidate = (options.method ?? "GET").toUpperCase() !== "GET";
+  if (invalidate) statusRead = undefined;
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, { ...options, headers });
+  } finally {
+    if (invalidate) statusRead = undefined;
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new APIError(

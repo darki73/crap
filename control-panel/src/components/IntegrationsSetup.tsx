@@ -1,3 +1,4 @@
+import { pollVisible } from "@/lib/poll";
 import { useEffect, useRef, useState } from "react";
 import {
   Bot,
@@ -94,8 +95,7 @@ export function IntegrationsSetup({
     [hour, setHour] = useState(9),
     [address, setAddress] = useState("");
   useEffect(() => {
-    let cancelled = false,
-      timer: ReturnType<typeof setTimeout>;
+    let cancelled = false;
     let initialized = false;
     async function refresh() {
       try {
@@ -124,13 +124,13 @@ export function IntegrationsSetup({
       } catch (e) {
         if (!cancelled) setError(errorMessage(e));
       }
-      if (!cancelled)
-        timer = setTimeout(refresh, pairingActive.current ? 1000 : 3000);
     }
-    void refresh();
+    const stop = pollVisible(refresh, () =>
+      pairingActive.current ? 1000 : 3000,
+    );
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      stop();
     };
   }, []);
   async function action(

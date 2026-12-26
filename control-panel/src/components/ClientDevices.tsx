@@ -1,3 +1,4 @@
+import { pollVisible } from "@/lib/poll";
 import { Paginated } from "@/components/Paginated";
 import { useEffect, useState } from "react";
 import { api, write, errorMessage } from "@/lib/api";
@@ -17,7 +18,7 @@ export function ClientDevices({
   const [recover, setRecover] = useState(false);
   useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+
     async function refresh() {
       try {
         const items = await api<Device[]>("/client-enrollment");
@@ -25,12 +26,11 @@ export function ClientDevices({
       } catch {
         /* Generic/manual client setup remains available without enrollment storage. */
       }
-      if (active) timer = setTimeout(refresh, 5000);
     }
-    void refresh();
+    const stop = pollVisible(refresh, 5000);
     return () => {
       active = false;
-      clearTimeout(timer);
+      stop();
     };
   }, []);
   async function remove(id: string) {

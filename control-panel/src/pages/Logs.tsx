@@ -1,3 +1,4 @@
+import { pollVisible } from "@/lib/poll";
 import { useCallback, useEffect, useState } from "react";
 import { Download, RefreshCw, Search, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,17 +40,7 @@ export function Logs({ enabled }: { enabled: boolean }) {
   }, [enabled, load]);
   useEffect(() => {
     if (!auto || !enabled) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      await load();
-      if (!cancelled) timer = setTimeout(poll, 5000);
-    };
-    timer = setTimeout(poll, 5000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
+    return pollVisible(load, 5000, false);
   }, [auto, enabled, load]);
   const filtered = lines.filter((line) =>
     line.toLowerCase().includes(search.toLowerCase()),

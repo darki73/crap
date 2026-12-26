@@ -1,3 +1,4 @@
+import { pollVisible } from "@/lib/poll";
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
@@ -146,7 +147,7 @@ export function Setup({
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+
     async function read() {
       if (!document.hidden) {
         try {
@@ -161,13 +162,12 @@ export function Setup({
           if (active) setStatusError(true);
         }
       }
-      if (active) timer = setTimeout(read, 10000);
     }
-    void read();
+    const stop = pollVisible(read, 10000);
     return () => {
       active = false;
       controller.abort();
-      clearTimeout(timer);
+      stop();
     };
   }, [integration]);
   const tailStatus = statusError

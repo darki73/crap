@@ -1,3 +1,4 @@
+import { pollVisible } from "@/lib/poll";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 
@@ -130,7 +131,7 @@ export function useClientEndpoint() {
   });
   useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+
     async function refresh() {
       try {
         const status = await api<EndpointStatus>("/integrations");
@@ -146,12 +147,11 @@ export function useClientEndpoint() {
               "Could not check the current connection settings. Retrying automatically.",
           });
       }
-      if (active) timer = setTimeout(refresh, 5000);
     }
-    void refresh();
+    const stop = pollVisible(refresh, 5000);
     return () => {
       active = false;
-      clearTimeout(timer);
+      stop();
     };
   }, []);
   return endpoint;
