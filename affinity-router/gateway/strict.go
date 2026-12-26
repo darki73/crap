@@ -20,6 +20,9 @@ import (
 	"cliproxy-affinity-router/control"
 	"cliproxy-affinity-router/identity"
 	"cliproxy-affinity-router/policy"
+
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 const StrictModel = "crap-internal-claude"
@@ -52,6 +55,9 @@ type StrictGate struct {
 	DialContext func(context.Context, string, string) (net.Conn, error)
 	mu          sync.Mutex
 	grants      map[string]*Grant
+	watched     int
+	stopWatch   context.CancelFunc
+	lookups     singleflight.Group
 }
 
 func (s *StrictGate) reference(kind, raw string) string {
@@ -244,26 +250,14 @@ func (s *StrictGate) Public() http.Handler {
 			s.grants = map[string]*Grant{}
 		}
 		s.grants[ticket] = g
+		if s.watched == 0 {
+			watch, stop := context.WithCancel(context.Background())
+			s.stopWatch = stop
+			go s.watch(watch)
+		}
+		s.watched++
 		s.mu.Unlock()
 		defer s.revoke(ticket)
-		// The host does not quiesce a plugin merely because its enabled flag
-		// changes. Revoke active grants on loss of plugin readiness as well.
-		// This polls only the local management API, never provider quotas.
-		go func() {
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					if s.Gateway.pluginReady(ctx) != nil {
-						s.revoke(ticket)
-						return
-					}
-				}
-			}
-		}()
 		// The full request already lives in the single-use grant. Sending it again
 		// makes the host encode Payload and OriginalRequest as two base64 copies,
 		// exceeding the plugin ABI limit for otherwise valid large conversations.
@@ -330,6 +324,13 @@ func (s *StrictGate) revoke(ticket string) {
 	s.mu.Lock()
 	g := s.grants[ticket]
 	delete(s.grants, ticket)
+	if g != nil && g.cancel != nil && s.watched > 0 {
+		s.watched--
+		if s.watched == 0 {
+			s.stopWatch()
+			s.stopWatch = nil
+		}
+	}
 	if g != nil {
 		for c := range g.sockets {
 			_ = c.Close()
@@ -353,6 +354,87 @@ type credential struct {
 	Retry       *int   `json:"request_retry"`
 }
 
+// One readiness probe covers the active inference tickets at the start of
+// each tick. A newly issued ticket has passed its own fresh admission check.
+func (s *StrictGate) watch(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			s.checkActive(ctx)
+		}
+	}
+}
+func (s *StrictGate) checkActive(ctx context.Context) {
+	s.mu.Lock()
+	var tickets []string
+	for id, g := range s.grants {
+		if g.cancel != nil {
+			tickets = append(tickets, id)
+		}
+	}
+	s.mu.Unlock()
+	if len(tickets) > 0 && s.Gateway.pluginReady(ctx) != nil && ctx.Err() == nil {
+		for _, id := range tickets {
+			s.revoke(id)
+		}
+	}
+}
+
+type modelCatalog struct {
+	Models []struct {
+		ID string `json:"id"`
+	} `json:"models"`
+}
+
+// Only concurrent callers share a lookup. Nothing survives its completion.
+func (s *StrictGate) lookup(ctx context.Context, a credential) <-chan singleflight.Result {
+	key, _ := json.Marshal([]string{a.ID, a.Index, a.Name, a.LastRefresh})
+	return s.lookups.DoChan(string(key), func() (any, error) {
+		// A disconnected waiter cannot cancel another request's local lookup.
+		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		var data modelCatalog
+		err := s.request(probe, "GET", "/credentials/models?name="+url.QueryEscape(a.Name), nil, &data)
+		return data, err
+	})
+}
+func (s *StrictGate) supports(ctx context.Context, files []credential, model string) ([]bool, error) {
+	group, ctx := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	allowed := make([]bool, len(files))
+	for i, a := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		if a.Provider != "claude" || a.Disabled || a.Runtime || a.Kind != "oauth" || (a.Retry != nil && *a.Retry > 0) {
+			continue
+		}
+		group.Go(func() error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case result := <-s.lookup(ctx, a):
+				if result.Err != nil {
+					return result.Err
+				}
+				models := result.Val.(modelCatalog).Models
+				allowed[i] = len(models) == 0
+				for _, m := range models {
+					if m.ID == model {
+						allowed[i] = true
+						break
+					}
+				}
+				return nil
+			}
+		})
+	}
+	return allowed, group.Wait()
+}
 func (s *StrictGate) choose(ctx context.Context, g *Grant) (policy.Decision, error) {
 	var list struct {
 		Files []credential `json:"files"`
@@ -362,25 +444,12 @@ func (s *StrictGate) choose(ctx context.Context, g *Grant) (policy.Decision, err
 	}
 	p := control.StrictPick{SessionID: g.SessionID, ParentID: g.ParentID, Model: g.Model, LegacySessions: g.LegacySessions}
 	ids := map[string]credential{}
-	for _, a := range list.Files {
-		if a.Provider != "claude" || a.Disabled || a.Runtime || a.Kind != "oauth" || (a.Retry != nil && *a.Retry > 0) {
-			continue
-		}
-		var catalog struct {
-			Models []struct {
-				ID string `json:"id"`
-			} `json:"models"`
-		}
-		if err := s.request(ctx, "GET", "/credentials/models?name="+url.QueryEscape(a.Name), nil, &catalog); err != nil {
-			return policy.Decision{}, err
-		}
-		allowed := len(catalog.Models) == 0
-		for _, m := range catalog.Models {
-			if m.ID == g.Model {
-				allowed = true
-			}
-		}
-		if !allowed {
+	allowed, err := s.supports(ctx, list.Files, g.Model)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	for i, a := range list.Files {
+		if !allowed[i] {
 			continue
 		}
 		ref := s.reference("account", a.ID)
