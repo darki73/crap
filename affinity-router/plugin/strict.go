@@ -41,6 +41,9 @@ func (r *Runtime) strictCall(ctx context.Context, ticket, path string, body, out
 	}
 	req.Header.Set("Authorization", "Bearer "+ticket)
 	req.Header.Set("X-Crap-Service", r.Token)
+	if path == "/claim" {
+		req.Header.Set("Accept", gateway.GrantMediaType)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.Client.Do(req)
 	if err != nil {
@@ -62,6 +65,9 @@ func (r *Runtime) strictCall(ctx context.Context, ticket, path string, body, out
 			failure.Error.Message += "; earliest reset: " + time.UnixMilli(failure.Error.Reset).UTC().Format(time.RFC3339)
 		}
 		return &ExecutionError{resp.StatusCode, failure.Error.Code, failure.Error.Message}
+	}
+	if grant, ok := out.(*gateway.Grant); ok && resp.Header.Get("Content-Type") == gateway.GrantMediaType {
+		return gateway.ReadGrant(resp.Body, grant)
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(out)

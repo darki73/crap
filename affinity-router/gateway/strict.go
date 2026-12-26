@@ -179,20 +179,17 @@ func (s *StrictGate) Public() http.Handler {
 			strictError(w, 413, "crap_request_size", "Request exceeds the supported size.", 0)
 			return
 		}
-		var payload map[string]json.RawMessage
+		var payload messageEnvelope
 		if json.Unmarshal(body, &payload) != nil {
 			strictError(w, 400, "crap_invalid_request", "Invalid JSON request.", 0)
 			return
 		}
-		var model string
-		var stream bool
-		_ = json.Unmarshal(payload["model"], &model)
-		_ = json.Unmarshal(payload["stream"], &stream)
+		model, stream := payload.Model, payload.Stream
 		if model == "" || model == StrictModel {
 			strictError(w, 400, "crap_invalid_model", "A Claude model is required.", 0)
 			return
 		}
-		session, parent := Session(r.Header, body)
+		session, parent := payload.identity(r.Header)
 		var legacy []string
 		if session != "" {
 			// Preserve old live assignments when upgrading the earlier scheduler.
@@ -541,8 +538,16 @@ func (s *StrictGate) Internal() http.Handler {
 				return
 			}
 			g.admitted = true
-			_ = json.NewEncoder(w).Encode(g)
+			snapshot := *g
+			if g.Count {
+				snapshot.Body = nil
+			} else {
+				g.Body = nil
+			}
 			s.mu.Unlock()
+			if writeGrant(w, r.Header.Get("Accept"), snapshot) != nil {
+				s.revoke(ticket)
+			}
 			return
 		}
 		admitted := g.admitted
@@ -684,18 +689,26 @@ func (s *StrictGate) accountRead(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+type messageEnvelope struct {
+	Model  string `json:"model"`
+	Stream bool   `json:"stream"`
+
+	Session  string `json:"session_id"`
+	Parent   string `json:"parent_session_id"`
+	Metadata struct {
+		UserID string `json:"user_id"`
+		Parent string `json:"parent_session_id"`
+	} `json:"metadata"`
+}
+
 // Session reads explicit Claude Code identity only. No prompt text is hashed or
 // stored. Requests without identity receive isolated ephemeral bindings.
 func Session(h http.Header, body []byte) (string, string) {
-	var p struct {
-		Session  string `json:"session_id"`
-		Parent   string `json:"parent_session_id"`
-		Metadata struct {
-			UserID string `json:"user_id"`
-			Parent string `json:"parent_session_id"`
-		} `json:"metadata"`
-	}
+	var p messageEnvelope
 	_ = json.Unmarshal(body, &p)
+	return p.identity(h)
+}
+func (p messageEnvelope) identity(h http.Header) (string, string) {
 	session := p.Session
 	parent := p.Parent
 	if parent == "" {
