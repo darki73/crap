@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -88,7 +89,8 @@ FROM batch b JOIN LATERAL (
 
 const pendingBatch = `WITH batch AS MATERIALIZED (
  SELECT event_id FROM affinity_router.pending_estimates
- WHERE $1::uuid IS NULL OR event_id>$1 ORDER BY event_id LIMIT 256
+ WHERE event_id >= coalesce($1::uuid,'00000000-0000-0000-0000-000000000000'::uuid)
+ AND event_id IS DISTINCT FROM $1::uuid ORDER BY event_id LIMIT 256
 ), priced AS (` + pendingSQL
 const nextBatch = keepEstimate + ` RETURNING event_id)
  SELECT (SELECT event_id::text FROM batch ORDER BY event_id DESC LIMIT 1), count(*) FROM batch`
@@ -103,7 +105,9 @@ func CatchUpEstimates(ctx context.Context, pool *pgxpool.Pool) error {
 
 // Advance past missing rates and mismatched cache observations as well as
 // successful prices. Concurrent inserts behind the cursor get another pass.
-func pricePending(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
+func pricePending(ctx context.Context, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, query string, args ...any) error {
 	var cursor *string
 	for {
 		var n int

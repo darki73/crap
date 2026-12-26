@@ -87,4 +87,26 @@ func TestEstimateResponsePlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Force a generic prepared plan and put a whole page of unpriceable
+	// keys before a known price. The next page must still make progress.
+	if _, err = tx.Exec(ctx, `
+ SET LOCAL plan_cache_mode=force_generic_plan;
+ INSERT INTO affinity_router.usage_events
+ (event_id,request_id,replica_id,account_id,client_id,provider,model,started_at,finished_at,
+ outcome,quality,input_uncached,cache_read,cache_write,output_non_reasoning,output_reasoning,reported_total)
+ SELECT ('00000000-0000-0000-0000-'||lpad(i::text,12,'0'))::uuid,'batch-'||i,'replica','account','client','claude',
+ CASE WHEN i=256 THEN 'plan-fixture' ELSE 'rate-missing' END,now(),now(),'succeeded','complete',1,0,0,0,0,1
+ FROM generate_series(0,256) i;`); err != nil {
+		t.Fatal(err)
+	}
+	if err = pricePending(ctx, tx, pendingBatch+nextBatch); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM affinity_router.pending_estimates q
+JOIN affinity_router.usage_events e USING(event_id) WHERE e.request_id LIKE 'batch-%' AND e.model='rate-missing'`).Scan(&remaining); err != nil || remaining != 256 {
+		t.Fatal("missing rates dropped", remaining, err)
+	}
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM affinity_router.cost_estimates WHERE event_id='00000000-0000-0000-0000-000000000256'`).Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatal("did not reach second batch", remaining, err)
+	}
 }
