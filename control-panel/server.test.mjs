@@ -223,7 +223,9 @@ test("affinity bridge isolates control credentials and only exposes allowed oper
       ),
     );
   });
+  const upstreamReads = [];
   const upstream = http.createServer((req, res) => {
+    upstreamReads.push(req.url);
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/v8/management/credentials") {
       res.end(
@@ -261,6 +263,33 @@ test("affinity bridge isolates control credentials and only exposes allowed oper
     assert.deepEqual(Object.values(stateBody.accountLabels), ["a•••@e•••"]);
     assert.ok(!JSON.stringify(stateBody).includes("alice@example.com"));
     assert.ok(!JSON.stringify(stateBody).includes("private-account"));
+    upstreamReads.length = 0;
+    const overview = await fetch(address + "/api/affinity/status", { headers });
+    assert.equal((await overview.json()).pluginRegistered, true);
+    assert.deepEqual(upstreamReads, ["/v8/management/plugins"]);
+    upstreamReads.length = 0;
+    const cursor = "00000000-0000-0000-0000-000000000001";
+    const history = await fetch(
+      address + "/api/affinity/requests?before=" + cursor + "&ignore=1",
+      { headers },
+    );
+    assert.equal(history.status, 200);
+    assert.equal(requests.at(-1).path, "/requests?before=" + cursor);
+    assert.deepEqual(upstreamReads, []);
+    const invalid = await fetch(
+      address + "/api/affinity/requests?before=invalid",
+      { headers },
+    );
+    assert.equal(invalid.status, 400);
+    for (const page of ["ledger", "routing"]) {
+      const response = await fetch(address + "/api/affinity/" + page, {
+        headers,
+      });
+      const payload = await response.json();
+      assert.equal(payload.pluginRegistered, true);
+      assert.deepEqual(Object.values(payload.accountLabels), ["a•••@e•••"]);
+      assert.equal(requests.at(-1).path, "/" + page);
+    }
     const price = await fetch(address + "/api/affinity/prices", {
       method: "POST",
       headers,
@@ -289,7 +318,17 @@ test("affinity bridge isolates control credentials and only exposes allowed oper
       ).status,
       403,
     );
-    assert.equal(requests.length, 2);
+    assert.deepEqual(
+      requests.map((r) => r.path),
+      [
+        "/state",
+        "/status",
+        "/requests?before=" + cursor,
+        "/ledger",
+        "/routing",
+        "/prices",
+      ],
+    );
   } finally {
     await close(panel);
     await close(control);

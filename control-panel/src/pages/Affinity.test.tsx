@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import { Affinity } from "./Affinity";
 import * as apiModule from "@/lib/api";
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 const state = {
@@ -77,7 +79,7 @@ it("preserves unknown totals and saves an explicit versioned policy change", asy
   expect(
     screen.getByText("Reported tokens").parentElement?.textContent,
   ).toContain("—");
-  expect(call.mock.calls.every(([path]) => path === "/affinity/state")).toBe(
+  expect(call.mock.calls.every(([path]) => path === "/affinity/routing")).toBe(
     true,
   );
   fireEvent.change(screen.getByLabelText("Minimum remaining"), {
@@ -157,7 +159,7 @@ it("uses private account labels throughout quota, decisions and ledger views", a
   expect(screen.getAllByText("a•••@e•••")).toHaveLength(2);
   expect(screen.queryByText("Account f00dcafe")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Token Ledger" }));
-  expect(screen.getAllByText("a•••@e•••")).toHaveLength(2);
+  expect(await screen.findAllByText("a•••@e•••")).toHaveLength(2);
 });
 
 it("opens the ledger directly without duplicating the sidebar navigation", async () => {
@@ -200,19 +202,24 @@ it("shows unknown cache duration and legacy pricing assumptions", async () => {
 });
 
 it("bounds request history and keeps pricing ahead of the growing list", async () => {
-  vi.spyOn(apiModule, "api").mockResolvedValue({
-    ...state,
-    recent: Array.from({ length: 50 }, (_, i) => ({
-      event_id: `event-${i}`,
-      model: `model-${i}`,
-      provider: "claude",
-      account_id: "fixture",
-      started_at: "2026-10-12T00:00:00Z",
-      outcome: "succeeded",
-      quality: "complete",
-      reported_total: "12",
-    })),
-  });
+  const requests = Array.from({ length: 20 }, (_, i) => ({
+    event_id: `event-${i}`,
+    model: `model-${i}`,
+    provider: "claude",
+    account_id: "fixture",
+    started_at: "2026-10-12T00:00:00Z",
+    outcome: "succeeded",
+    quality: "complete",
+    reported_total: "12",
+  }));
+  const reader = vi
+    .spyOn(apiModule, "api")
+    .mockResolvedValueOnce({
+      ...state,
+      recent: requests.slice(0, 10),
+      nextCursor: "older",
+    })
+    .mockResolvedValueOnce({ recent: requests.slice(10) });
   render(<Affinity view="ledger" />);
   await screen.findByText("model-0");
   expect(screen.queryByText("model-10")).toBeNull();
@@ -229,8 +236,13 @@ it("bounds request history and keeps pricing ahead of the growing list", async (
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Next requests page"));
-  expect(screen.getByText("model-10")).toBeTruthy();
+  expect(await screen.findByText("model-10")).toBeTruthy();
+  expect(reader).toHaveBeenLastCalledWith("/affinity/requests?before=older");
   expect(screen.queryByText("model-0")).toBeNull();
+  fireEvent.click(screen.getByLabelText("Previous requests page"));
+  expect(screen.getByText("model-0")).toBeTruthy();
+  fireEvent.click(screen.getByText("Show latest requests"));
+  expect(reader).toHaveBeenCalledTimes(2);
 });
 
 it("only counts fresh queue heartbeats and hides stale counts after disconnect", async () => {
@@ -262,4 +274,40 @@ it("only counts fresh queue heartbeats and hides stale counts after disconnect",
   expect(await screen.findByText(/Disconnected/)).toBeTruthy();
   expect(screen.queryByText(/Delivery queue/)).toBeNull();
   expect(api).toHaveBeenCalledTimes(2);
+});
+
+it("pauses hidden ledger tabs and skips overlapping polls", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  let release!: (data: typeof state) => void;
+  const reader = vi
+    .spyOn(apiModule, "api")
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    )
+    .mockResolvedValue(state);
+  const view = render(<Affinity view="ledger" />);
+  expect(reader.mock.calls[0][0]).toBe("/affinity/ledger");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(reader).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    release(state);
+  });
+  hidden.mockReturnValue(true);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(reader).toHaveBeenCalledTimes(1);
+  hidden.mockReturnValue(false);
+  await act(async () => {
+    fireEvent(document, new Event("visibilitychange"));
+  });
+  expect(reader).toHaveBeenCalledTimes(2);
+  view.unmount();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(reader).toHaveBeenCalledTimes(2);
 });

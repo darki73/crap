@@ -222,8 +222,13 @@ func (s *Server) Handler() http.Handler {
 			if err == nil {
 				result, err = s.pick(r.Context(), p)
 			}
-		case "GET /state":
-			result, err = s.state(r.Context())
+		case "GET /state", "GET /status", "GET /routing", "GET /ledger", "GET /requests":
+			cursor := r.URL.Query().Get("before")
+			if r.URL.Path == "/requests" && !cursorPattern.MatchString(cursor) {
+				respond(w, 400, map[string]string{"error": "invalid request cursor"})
+				return
+			}
+			result, err = s.report(r.Context(), r.URL.Path, cursor)
 		case "PUT /policy":
 			var p policy.Config
 			err = decode(w, r, &p)
@@ -346,39 +351,4 @@ func (s *Server) pick(ctx context.Context, p Pick) (policy.Decision, error) {
 		return d, err
 	}
 	return d, tx.Commit(ctx)
-}
-
-func (s *Server) state(ctx context.Context) (map[string]any, error) {
-	var cfg policy.Config
-	if err := s.Pool.QueryRow(ctx, "SELECT version,mode,minimum_remaining,freshness_seconds,affinity_seconds FROM affinity_router.routing_policy WHERE singleton").Scan(&cfg.Version, &cfg.Mode, &cfg.MinimumRemaining, &cfg.FreshnessSeconds, &cfg.AffinitySeconds); err != nil {
-		return nil, err
-	}
-	result := map[string]any{"policy": cfg, "strictRouting": s.Strict}
-	coverage, err := storage.Reconcile(ctx, s.Pool, time.Now().Add(-30*time.Second))
-	if err != nil {
-		return nil, err
-	}
-	result["coverage"] = coverage
-	queries := map[string]string{
-		"clients":   `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT client_id id,count(*) attempts,sum(reported_total)::text tokens,count(reported_total) known_totals FROM affinity_router.usage_events GROUP BY client_id ORDER BY count(*) DESC LIMIT 100) t`,
-		"sessions":  `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT session_id id,count(*) attempts,sum(reported_total)::text tokens,count(reported_total) known_totals FROM affinity_router.usage_events WHERE session_id IS NOT NULL GROUP BY session_id ORDER BY count(*) DESC LIMIT 100) t`,
-		"costs":     `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT kind,pricing_basis,count(*) attempts,sum(usd)::text usd FROM affinity_router.cost_estimates GROUP BY kind,pricing_basis ORDER BY kind,pricing_basis) t`,
-		"prices":    `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT id,provider,model,service_tier,effective_from,input_rate::text,cache_read_rate::text,cache_write_rate::text,cache_write_5m_rate::text,cache_write_1h_rate::text,output_rate::text,reasoning_rate::text,note FROM affinity_router.price_versions ORDER BY id DESC LIMIT 100) t`,
-		"summary":   `SELECT json_build_object('events',count(*),'reportedTokens',sum(reported_total)::text,'knownTotals',count(reported_total),'complete',count(*) FILTER(WHERE quality='complete'),'failed',count(*) FILTER(WHERE outcome='failed'),'inputUncached',sum(input_uncached)::text,'output',sum(output_non_reasoning)::text,'reasoning',sum(output_reasoning)::text,'cacheRead',sum(cache_read)::text,'cacheWrite',sum(cache_write)::text) FROM affinity_router.usage_events`,
-		"cache":     `SELECT json_build_object('fiveMinute',sum(cache_write_5m)::text,'oneHour',sum(cache_write_1h)::text,'unknownTokens',sum(cache_write) FILTER(WHERE cache_write>0 AND cache_write_5m IS NULL)::text,'unknownRequests',count(*) FILTER(WHERE cache_write>0 AND cache_write_5m IS NULL)) FROM affinity_router.usage_with_cache WHERE provider='claude'`,
-		"groups":    `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT provider,model,account_id,service_tier, count(*) attempts,sum(reported_total)::text tokens,count(reported_total) known_totals FROM affinity_router.usage_events GROUP BY provider,model,account_id,service_tier ORDER BY count(*) DESC LIMIT 100) t`,
-		"recent":    `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT event_id,provider,model,account_id,started_at,outcome,quality,reported_total::text,cache_read::text,cache_write::text,cache_write_5m::text,cache_write_1h::text FROM affinity_router.usage_with_cache ORDER BY started_at DESC LIMIT 50) t`,
-		"quotas":    `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT * FROM affinity_router.quota_snapshots ORDER BY provider,account_id) t`,
-		"decisions": `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT * FROM affinity_router.routing_decisions ORDER BY id DESC LIMIT 50) t`,
-		"plugins":   `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT * FROM affinity_router.plugin_heartbeat ORDER BY replica_id) t`,
-		"journal":   `SELECT json_build_object('admitted',count(*),'unresolved',count(*) FILTER(WHERE completed_at IS NULL),'completed',count(completed_at)) FROM affinity_router.request_journal`,
-	}
-	for name, query := range queries {
-		var raw []byte
-		if err := s.Pool.QueryRow(ctx, query).Scan(&raw); err != nil {
-			return nil, err
-		}
-		result[name] = json.RawMessage(raw)
-	}
-	return result, nil
 }

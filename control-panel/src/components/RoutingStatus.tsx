@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { useReport } from "@/lib/useReport";
 
 type RoutingState = {
   strictRouting?: boolean;
@@ -17,25 +16,11 @@ export function RoutingStatus({
   connected: boolean;
   onOpen: () => void;
 }) {
-  const [state, setState] = useState<RoutingState | null>();
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const next = await api<RoutingState>("/affinity/state");
-        if (active) setState(next);
-      } catch {
-        if (active) setState(null);
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 15000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [connected]);
-
+  const { data, error } = useReport<RoutingState>(
+    "/affinity/status",
+    connected,
+  );
+  const state = error ? null : data;
   const healthy =
     state?.pluginRegistered &&
     state.plugins?.some((plugin) => {

@@ -136,7 +136,12 @@ it("starts the ledger while workspace checks are still pending", async () => {
   vi.mocked(api).mockImplementation(() => new Promise(() => {}));
   render(<App />);
   expect(screen.getByRole("heading", { name: "Token Ledger" })).toBeTruthy();
-  await waitFor(() => expect(api).toHaveBeenCalledWith("/affinity/state"));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      "/affinity/ledger",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    ),
+  );
   expect(api).toHaveBeenCalledWith("/config");
   expect(api).toHaveBeenCalledWith("/health");
 });

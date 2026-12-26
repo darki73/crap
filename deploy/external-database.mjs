@@ -178,6 +178,11 @@ DO $$ DECLARE item record; BEGIN
  FOR item IN SELECT n.nspname,c.relname,c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('affinity_router','cliproxy') AND c.relkind IN ('r','p','S','v','m') ORDER BY CASE WHEN c.relkind IN ('r','p') THEN 0 WHEN c.relkind='S' THEN 1 ELSE 2 END LOOP
  EXECUTE format('ALTER %s %I.%I OWNER TO ${roles.migrate}',CASE item.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END,item.nspname,item.relname);
  END LOOP;
+ FOR item IN SELECT p.oid::regprocedure AS signature FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='affinity_router' AND p.prokind='f' AND NOT p.prosecdef
+ AND p.proname IN ('record_usage','record_costs','record_journal','record_cache','add_tokens') LOOP
+ EXECUTE format('ALTER FUNCTION %s OWNER TO ${roles.migrate}',item.signature);
+ END LOOP;
 END $$;`,
       )
       .replace(/CREATE TABLE cliproxy\.[^\n]+\n/g, "")

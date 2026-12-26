@@ -186,4 +186,9 @@ func TestControlIntegration(t *testing.T) {
 		}
 		assertPriced(missed, true)
 	})
+
+	t.Run("bounded ledger reports", func(t *testing.T) { testReports(t, pool) })
+	if out := call("GET", "/requests?before=bad", nil, s.Token); out.Code != 400 {
+		t.Fatal("invalid cursor accepted")
+	}
 }

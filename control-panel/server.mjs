@@ -28,6 +28,10 @@ const routes = new Map([
   ["/database/check", ["POST"]],
   ["/database/apply", ["POST"]],
   ["/affinity/state", ["GET"]],
+  ["/affinity/status", ["GET"]],
+  ["/affinity/routing", ["GET"]],
+  ["/affinity/ledger", ["GET"]],
+  ["/affinity/requests", ["GET"]],
   ["/affinity/policy", ["PUT"]],
   ["/affinity/prices", ["POST"]],
   ["/oauth/auth-url", ["GET"]],
@@ -409,9 +413,44 @@ export function createPanelServer({
             body = Buffer.concat(chunks);
           }
           try {
-            const result = await fetch(
-              new URL(endpoint.slice("/affinity".length), affinityURL),
-              {
+            const target = new URL(
+              endpoint.slice("/affinity".length),
+              affinityURL,
+            );
+            if (endpoint === "/affinity/requests") {
+              const before = url.searchParams.get("before") ?? "";
+              if (
+                !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(
+                  before,
+                )
+              )
+                return json(400, { error: "Invalid request cursor." });
+              target.searchParams.set("before", before);
+            }
+            const withLabels = [
+              "/affinity/state",
+              "/affinity/ledger",
+              "/affinity/routing",
+            ].includes(endpoint);
+            const withPlugin = withLabels || endpoint === "/affinity/status";
+            // Resolve labels and registration concurrently with the report.
+            // An offline proxy must not hide the durable history.
+            async function lookup(route) {
+              try {
+                const r = await fetch(
+                  new URL("/v8/management/" + route, upstreamURL),
+                  {
+                    headers: { Authorization: `Bearer ${managementKey}` },
+                    redirect: "error",
+                  },
+                );
+                return r.ok ? await r.json() : null;
+              } catch {
+                return null;
+              }
+            }
+            const [result, credentials, host] = await Promise.all([
+              fetch(target, {
                 method: req.method,
                 headers: {
                   Authorization: `Bearer ${affinityToken}`,
@@ -419,50 +458,25 @@ export function createPanelServer({
                 },
                 body,
                 redirect: "error",
-              },
-            );
+              }),
+              withLabels && affinityIdentityKey ? lookup("credentials") : null,
+              withPlugin ? lookup("plugins") : null,
+            ]);
             const value = await result.json();
-            if (endpoint === "/affinity/state" && result.ok) {
-              value.accountLabels = {};
-              if (affinityIdentityKey) {
-                try {
-                  const response = await fetch(
-                    new URL("/v8/management/credentials", upstreamURL),
-                    {
-                      headers: { Authorization: `Bearer ${managementKey}` },
-                      redirect: "error",
-                    },
-                  );
-                  if (response.ok)
-                    value.accountLabels = accountLabels(
-                      (await response.json()).files,
-                      affinityIdentityKey,
-                    );
-                } catch {
-                  // Keep historical records available if the proxy is offline.
-                }
-              }
-              try {
-                const host = await fetch(
-                  new URL("/v8/management/plugins", upstreamURL),
-                  {
-                    headers: { Authorization: `Bearer ${managementKey}` },
-                    redirect: "error",
-                  },
+            if (result.ok && withLabels)
+              value.accountLabels = accountLabels(
+                Array.isArray(credentials?.files) ? credentials.files : [],
+                affinityIdentityKey,
+              );
+            if (result.ok && withPlugin)
+              value.pluginRegistered =
+                Array.isArray(host?.plugins) &&
+                host.plugins.some(
+                  (plugin) =>
+                    plugin?.id === "affinity-router" &&
+                    plugin.registered &&
+                    plugin.effective_enabled,
                 );
-                const plugins = await host.json();
-                value.pluginRegistered =
-                  host.ok &&
-                  plugins.plugins?.some(
-                    (plugin) =>
-                      plugin.id === "affinity-router" &&
-                      plugin.registered &&
-                      plugin.effective_enabled,
-                  ) === true;
-              } catch {
-                value.pluginRegistered = false;
-              }
-            }
             return json(result.status, value);
           } catch {
             return json(503, {

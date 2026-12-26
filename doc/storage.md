@@ -22,6 +22,27 @@ Separate roles do not imply DML-only runtime privileges everywhere. The bundled
 runtime roles own their schemas and have CREATE privileges required by existing
 initialization. See [deployment details](../deploy/README.md).
 
+## Upgrading the token ledger
+
+Migration `008_ledger.sql` builds the request history index and initializes
+reporting tables from the existing ledger. Take a backup and run the usual
+migration step before starting the new control service. Allow a maintenance
+window for the one-time backfill. It holds writes to usage, journal, pricing
+estimates and cache observations until commit. The migration role needs
+ownership of those tables. The runtime role needs its usual table privileges
+on new tables and permission to execute the schema's functions.
+
+PostgreSQL triggers maintain the totals as CRAP records deliveries. Keep the
+source tables and the `ledger_*` tables together in backups. Restore the full
+schema into an empty database so PostgreSQL installs triggers after loading
+data. Replaying a data-only dump into an already migrated schema can count
+events twice. Direct edits and deletions of historical events are unsupported.
+
+The dashboard reads separate status, routing and ledger reports. The ledger
+shows ten requests at a time. **Show latest requests** returns from history to
+the live view. The original `/state` control endpoint still includes 50 requests
+for older clients and verification tools.
+
 ## Full workspace backup: packaged deployment
 
 Install Node 24 on the operator host in addition to Docker. Create a private file

@@ -1,6 +1,15 @@
 import { Paginated } from "@/components/Paginated";
-import { useCallback, useEffect, useState } from "react";
-import { ChevronDown, Database, RefreshCw, Route, Save } from "lucide-react";
+import { useReport } from "@/lib/useReport";
+import { useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  Database,
+  RefreshCw,
+  Route,
+  Save,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -100,6 +109,7 @@ type State = {
     tokens: string | null;
     known_totals: number;
   }[];
+  nextCursor?: string | null;
   recent: {
     event_id: string;
     provider: string;
@@ -142,40 +152,30 @@ export function Affinity({
   view?: "routing" | "ledger";
   onViewChange?: (view: "routing" | "ledger") => void;
 } = {}) {
-  const [data, setData] = useState<State>();
-  const [draft, setDraft] = useState<Policy>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [edited, setDraft] = useState<Policy>();
+  const [saveError, setError] = useState("");
+  const [saving, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [localTab, setLocalTab] = useState<"routing" | "ledger">("routing");
+  const tab = view ?? localTab;
+  const {
+    data,
+    loading,
+    error: readError,
+    refresh: load,
+  } = useReport<State>("/affinity/" + tab);
+  const error = saveError || readError;
+  const busy = loading || saving;
+  const draft = edited ?? data?.policy;
   // A restarted pod leaves its last heartbeat behind. Only live replicas own a queue.
   const now = Date.now();
   const livePlugins =
     data?.plugins.filter((p) => Date.parse(p.seen_at) > now - 30_000) ?? [];
   const pending = livePlugins.reduce((n, p) => n + p.pending_events, 0);
   const rejected = livePlugins.reduce((n, p) => n + p.rejected_events, 0);
-  const tab = view ?? localTab;
   const setTab = onViewChange ?? setLocalTab;
   const account = (id: string) =>
     maskEmails(data?.accountLabels?.[id] || fallbackAccount(id));
-  const load = useCallback(async () => {
-    setBusy(true);
-    try {
-      const next = await api<State>("/affinity/state");
-      setData(next);
-      setDraft((previous) => previous ?? next.policy);
-      setError("");
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 15000);
-    return () => window.clearInterval(timer);
-  }, [load]);
   async function save() {
     if (!draft) return;
     setBusy(true);
@@ -186,9 +186,8 @@ export function Affinity({
         body: JSON.stringify(draft),
         headers: { "Content-Type": "application/json" },
       });
-      const next = await api<State>("/affinity/state");
-      setData(next);
-      setDraft(next.policy);
+      await load();
+      setDraft(undefined);
       setError("");
       setMessage("Routing policy saved.");
     } catch (err) {
@@ -464,10 +463,7 @@ export function Affinity({
                       <Save size={14} />
                       Save policy
                     </Button>
-                    <Button
-                      variant="ghost"
-                      onClick={() => setDraft(data.policy)}
-                    >
+                    <Button variant="ghost" onClick={() => setDraft(undefined)}>
                       Discard edits
                     </Button>
                     <span role="status" className="text-xs text-primary">
@@ -766,15 +762,11 @@ export function Affinity({
                   <div className="border-b p-5">
                     <h2 className="font-medium">Recent upstream requests</h2>
                     <p className="quiet mt-1 text-xs">
-                      Latest 50 requests. Totals above cover all recorded usage.
+                      Browse 10 requests at a time. Totals cover all recorded
+                      usage.
                     </p>
                   </div>
-                  <Paginated
-                    items={data.recent}
-                    label="requests"
-                    snapshot
-                    loadedOnly
-                  >
+                  <RequestHistory latest={data}>
                     {(pageRows) =>
                       pageRows.map((e) => (
                         <div
@@ -826,7 +818,7 @@ export function Affinity({
                         </div>
                       ))
                     }
-                  </Paginated>
+                  </RequestHistory>
                 </section>
               )}
               {data.cache && (
@@ -954,6 +946,107 @@ export function Affinity({
           )}
         </>
       )}
+    </>
+  );
+}
+
+type RequestPage = Pick<State, "recent" | "nextCursor">;
+
+function RequestHistory({
+  latest,
+  children,
+}: {
+  latest: RequestPage;
+  children: (rows: State["recent"]) => React.ReactNode;
+}) {
+  const [history, setHistory] = useState<{
+    first: RequestPage;
+    cursors: string[];
+    current: RequestPage;
+  }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const current = history?.current ?? latest;
+  async function go(forward: boolean) {
+    if (busy) return;
+    const first = history?.first ?? latest;
+    const cursors = history?.cursors ?? [];
+    const target =
+      forward && current.nextCursor
+        ? [...cursors, current.nextCursor]
+        : cursors.slice(0, -1);
+    const cursor = target.at(-1);
+    if (!cursor) {
+      setHistory({ first, cursors: [], current: first });
+      setError("");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const page = await api<RequestPage>(
+        "/affinity/requests?before=" + encodeURIComponent(cursor),
+      );
+      setHistory({ first, cursors: target, current: page });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  // Keep only the boundary cursor for older pages and the initial snapshot.
+  return (
+    <>
+      {children(current.recent)}
+      {error && (
+        <p role="alert" className="px-5 py-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <nav
+        aria-label="requests pagination"
+        className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-xs"
+      >
+        <span className="quiet">
+          {history ? "History paused while you browse." : "Latest requests"}
+        </span>
+        <div className="flex items-center gap-2">
+          {history && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                setHistory(undefined);
+                setError("");
+              }}
+            >
+              Show latest requests
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Previous requests page"
+            disabled={busy || !history?.cursors.length}
+            onClick={() => void go(false)}
+          >
+            <ChevronLeft />
+          </Button>
+          <span aria-live="polite">
+            Page {(history?.cursors.length ?? 0) + 1}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Next requests page"
+            disabled={busy || !current.nextCursor}
+            onClick={() => void go(true)}
+          >
+            <ChevronRight />
+          </Button>
+        </div>
+      </nav>
     </>
   );
 }
