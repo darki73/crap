@@ -176,7 +176,10 @@ export function benefitNotifications(s, files, now) {
         depleted,
         revision,
         suggested,
-        lastSeen: now,
+        lastSeen:
+          prior?.lastSeen && now - prior.lastSeen < 24 * hour
+            ? prior.lastSeen
+            : now,
       };
       if (!notes.length) continue;
       const description = suggested

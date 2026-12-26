@@ -77,8 +77,8 @@ func (s *Server) saveQuota(ctx context.Context, id, provider, plan string, at ti
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO affinity_router.quota_snapshots(account_id,provider,plan,observed_at,windows,error) VALUES($1,$2,$3,$4,$5,$6)
-ON CONFLICT(account_id) DO UPDATE SET provider=$2,plan=$3,observed_at=$4,windows=$5,error=$6`, id, provider, plan, at, raw, failed)
+	_, err = tx.Exec(ctx, `INSERT INTO affinity_router.quota_snapshots AS q(account_id,provider,plan,observed_at,windows,error) VALUES($1,$2,$3,$4,$5,$6)
+ON CONFLICT(account_id) DO UPDATE SET provider=$2,plan=$3,observed_at=$4,windows=$5,error=$6 WHERE (q.provider,q.plan,q.observed_at,q.windows,q.error) IS DISTINCT FROM (excluded.provider,excluded.plan,excluded.observed_at,excluded.windows,excluded.error)`, id, provider, plan, at, raw, failed)
 	if err != nil {
 		return err
 	}

@@ -20,6 +20,7 @@ export function startQuotaCollector({
       upstreamURL: new URL(upstream),
       managementKey,
     });
+  const delivered = new Map();
   let stopped = false;
   let timer;
   async function collect() {
@@ -36,6 +37,8 @@ export function startQuotaCollector({
       );
       if (!response.ok) throw new Error("credential lookup failed");
       const { files = [] } = await response.json();
+      for (const [id, entry] of delivered)
+        if (now() - entry.at >= 300_000) delivered.delete(id);
       for (const account of files) {
         if (stopped) break;
         if (
@@ -46,7 +49,9 @@ export function startQuotaCollector({
           continue;
         let snapshot;
         try {
-          const usage = await reader(account.auth_index);
+          const usage = await reader(account.auth_index, {
+            credentialSnapshot: account,
+          });
           if (usage.nextAttemptAt > now())
             nextDelay = Math.min(nextDelay, usage.nextAttemptAt - now());
           snapshot = {
@@ -64,20 +69,23 @@ export function startQuotaCollector({
             error: true,
           };
         }
+        const body = JSON.stringify({
+          accountId: account.id || account.name,
+          provider: account.provider,
+          ...snapshot,
+        });
+        if (delivered.get(account.auth_index)?.body === body) continue;
         const saved = await fetcher(new URL("/quotas", controlURL), {
           method: "POST",
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            accountId: account.id || account.name,
-            provider: account.provider,
-            ...snapshot,
-          }),
+          body,
           redirect: "error",
         });
         if (!saved.ok) throw new Error("quota persistence failed");
+        delivered.set(account.auth_index, { body, at: now() });
       }
     } catch {
       console.warn(

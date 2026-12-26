@@ -61,7 +61,7 @@ const defaults = () => ({
   healthFailures: 0,
 });
 const digest = (x) => createHash("sha256").update(x).digest("hex");
-export function secretCodec(hexKey) {
+export function secretCodec(hexKey, domain = "") {
   if (!/^(?:[a-f0-9]{2}){32,}$/i.test(hexKey || ""))
     throw new Error("Workspace encryption key is unavailable.");
   const key = Buffer.from(
@@ -77,7 +77,7 @@ export function secretCodec(hexKey) {
     seal(value) {
       const iv = randomBytes(12),
         cipher = createCipheriv("aes-256-gcm", key, iv);
-      cipher.setAAD(Buffer.from("crap-integrations-v1"));
+      cipher.setAAD(Buffer.from("crap-integrations-v1" + domain));
       const data = Buffer.concat([
         cipher.update(JSON.stringify(value)),
         cipher.final(),
@@ -89,7 +89,7 @@ export function secretCodec(hexKey) {
       try {
         const b = Buffer.from(value, "base64"),
           dec = createDecipheriv("aes-256-gcm", key, b.subarray(0, 12));
-        dec.setAAD(Buffer.from("crap-integrations-v1"));
+        dec.setAAD(Buffer.from("crap-integrations-v1" + domain));
         dec.setAuthTag(b.subarray(12, 28));
         return JSON.parse(
           Buffer.concat([dec.update(b.subarray(28)), dec.final()]).toString(),
@@ -131,7 +131,30 @@ export function dashboardAddress(settings, runtime) {
   return validDashboardURL(settings.dashboardAddress || "");
 }
 export function createIntegrationStore({ url, token, key, fetcher = fetch }) {
-  const codec = secretCodec(key);
+  const codecs = {
+    encrypted: secretCodec(key),
+    claims: secretCodec(key, ":claims"),
+    alerts: secretCodec(key, ":alerts"),
+  };
+  const previous = new WeakMap();
+  function split({
+    quotaRefreshClaims,
+    quotaAlerts,
+    benefitAlerts,
+    ...encrypted
+  }) {
+    return {
+      encrypted,
+      claims: { quotaRefreshClaims },
+      alerts: { quotaAlerts, benefitAlerts },
+    };
+  }
+  function snapshot(parts) {
+    return Object.fromEntries(
+      Object.entries(parts).map(([id, part]) => [id, JSON.stringify(part)]),
+    );
+  }
+
   async function control(route, method = "GET", body) {
     let response;
     try {
@@ -158,19 +181,39 @@ export function createIntegrationStore({ url, token, key, fetcher = fetch }) {
   return {
     async load() {
       const d = await control("/integrations");
-      return { version: d.version, data: codec.open(d.encrypted) };
+      const parts = {
+        encrypted: codecs.encrypted.open(d.encrypted),
+        claims: d.claims ? codecs.claims.open(d.claims) : {},
+        alerts: d.alerts ? codecs.alerts.open(d.alerts) : {},
+      };
+      const doc = {
+        version: d.version,
+        data: { ...parts.encrypted, ...parts.claims, ...parts.alerts },
+      };
+      previous.set(doc, snapshot(parts));
+      return doc;
     },
     async save(d) {
+      const parts = split(d.data),
+        next = snapshot(parts),
+        before = previous.get(d);
+      const patch = {};
+      for (const [id, part] of Object.entries(parts)) {
+        if (next[id] !== before?.[id]) patch[id] = codecs[id].seal(part);
+      }
+      if (!Object.keys(patch).length) return;
       const result = await control("/integrations", "PUT", {
         version: d.version,
-        encrypted: codec.seal(d.data),
+        ...patch,
       });
       d.version = result.version;
+      previous.set(d, next);
     },
     async lease(owner) {
       return (await control("/integrations/lease", "POST", { owner })).granted;
     },
-    summary: () => control("/integrations/summary"),
+    summary: (daily = true) =>
+      control("/integrations/summary" + (daily ? "" : "?daily=0")),
   };
 }
 export function createTailnetRuntime({
@@ -426,7 +469,7 @@ function quotaAlertKey(s, account, window, observed, now, low, text, hasLabel) {
     s.quotaAlerts[identity] = state;
   }
   state.observed = observed;
-  state.lastSeen = now;
+  state.lastSeen = observed;
   state.low = low;
   // Keep the original anchor when the estimate drifts or temporarily disappears.
   if (!state.resetAt && reset) state.resetAt = reset;
@@ -569,7 +612,11 @@ export function notificationCandidates(s, summary, files, now, labels = {}) {
         text: `CRAP · Account needs attention\n${providerName(account.provider)} · ${accountDisplayLabel(account) || "Account"}\nThis enabled account is reporting an error. Open Accounts & Providers to review it.`,
       });
     }
-  if (prefs.alerts.daily && new Date(now).getUTCHours() >= prefs.digestHour) {
+  if (
+    summary.daily &&
+    prefs.alerts.daily &&
+    new Date(now).getUTCHours() >= prefs.digestHour
+  ) {
     const d = summary.daily || {};
     result.push({
       key: `daily:${day}`,
@@ -835,7 +882,13 @@ export function createIntegrations({
       const delay = s.pair ? 2_000 : 15_000;
       if (!maintenance) return delay;
       if (s.telegram.enabled && s.telegram.token && s.telegram.chatId) {
-        const summary = await store.summary();
+        const current = new Date(now());
+        const due =
+          s.telegram.alerts.daily &&
+          current.getUTCHours() >= s.telegram.digestHour &&
+          !s.seen[digest("daily:" + current.toISOString().slice(0, 10))];
+        const summary =
+          due || s.telegram.alerts.quota ? await store.summary(!!due) : {};
         let files = [];
         try {
           files = (await proxy("credentials")).files || [];
@@ -882,7 +935,8 @@ export function createIntegrations({
         e instanceof TelegramError
           ? e.message
           : "Integration worker is waiting for storage or service availability.";
-      await tailnet.stop();
+      if (!e.message?.includes("settings changed") || now() >= leaseUntil)
+        await tailnet.stop();
     } finally {
       if (maintenance) nextMaintenance = now() + 15_000;
       running = false;

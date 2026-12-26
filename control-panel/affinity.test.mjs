@@ -188,6 +188,7 @@ test("collector inspects local headers every 15 seconds without extra provider c
   const scheduled = new Promise((resolve) => {
     ready = resolve;
   });
+  let repeat;
   const saved = [];
   const stop = startQuotaCollector({
     upstream: "http://fixture.test",
@@ -196,6 +197,7 @@ test("collector inspects local headers every 15 seconds without extra provider c
     token: "test",
     readUsage: reader,
     schedule: (_callback, delay) => {
+      repeat = _callback;
       assert.equal(delay, 15_000);
       ready();
       return {};
@@ -219,6 +221,8 @@ test("collector inspects local headers every 15 seconds without extra provider c
   await scheduled;
   assert.equal(f.calls.length, 2);
   assert.equal(saved[0].windows[0].used, 1);
+  await repeat();
+  assert.equal(saved.length, 1);
   stop();
 });
 

@@ -43,4 +43,5 @@ test("replicas share quota admission and results, preserve backoff, and survive 
     ).granted,
     false,
   );
+  assert.equal(record.version, 3);
 });

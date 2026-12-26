@@ -157,13 +157,20 @@ export function createAccountUsageReader({
   };
   return async function readAccountUsage(
     authIndex,
-    { refreshPlan = false, refreshUsage = false, readBenefits } = {},
+    {
+      refreshPlan = false,
+      refreshUsage = false,
+      credentialSnapshot,
+      readBenefits,
+    } = {},
   ) {
     const requestedAt = now();
-    const credentials = await management("/credentials");
-    const credential = credentials.files?.find(
-      (item) => item.auth_index === authIndex,
-    );
+    const credential =
+      credentialSnapshot && credentialSnapshot.auth_index === authIndex
+        ? credentialSnapshot
+        : (await management("/credentials")).files?.find(
+            (item) => item.auth_index === authIndex,
+          );
     if (!credential)
       throw new Error("Select a connected account to read usage.");
     async function withBenefits(result) {

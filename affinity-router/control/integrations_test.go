@@ -81,7 +81,10 @@ func TestIntegrationPersistenceAndLease(t *testing.T) {
 	if err != nil || !second["granted"] {
 		t.Fatal("expired lease was not transferable")
 	}
-	if _, err = s.integrationSummary(ctx); err != nil {
+	if result, err := s.integrationSummary(ctx, false); err != nil || result["daily"] != nil {
+		t.Fatal("unrequested digest", err)
+	}
+	if _, err = s.integrationSummary(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 }

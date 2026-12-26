@@ -147,7 +147,7 @@ func (s *Server) Handler() http.Handler {
 				result, err = s.integrationLease(r.Context(), lease.Owner)
 			}
 		case "GET /integrations/summary":
-			result, err = s.integrationSummary(r.Context())
+			result, err = s.integrationSummary(r.Context(), r.URL.Query().Get("daily") != "0")
 		case "POST /usage":
 			var e storage.UsageEvent
 			err = decode(w, r, &e)

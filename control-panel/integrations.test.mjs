@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   secretCodec,
+  createIntegrationStore,
   createIntegrations,
   TelegramError,
   telegramClient,
@@ -310,7 +311,7 @@ test("pairing wakes the worker immediately, polls quickly and leaves notificatio
     enabled: true,
     threshold: 20,
     digestHour: 9,
-    alerts: {},
+    alerts: { quota: true },
     dashboardAddress: "",
   });
   f.setUpdates([]);
@@ -944,4 +945,41 @@ test("offer review is optional, workspace-wide, and waits three days across rest
   f.advance(interval);
   await f.manager.tick();
   assert.equal(f.sendCount, 1);
+});
+
+test("legacy encrypted state splits atomically and unchanged worker ticks write nothing", async () => {
+  const row = {
+    version: 1,
+    encrypted: secretCodec(key).seal({
+      token: botToken,
+      quotaRefreshClaims: { a: 1 },
+      quotaAlerts: { b: 1 },
+    }),
+  };
+  const patches = [];
+  const store = createIntegrationStore({
+    key,
+    url: "http://fixture.test",
+    token: "fixture",
+    fetcher: async (_, req) => {
+      if (req.method === "PUT") {
+        const patch = JSON.parse(req.body);
+        patches.push(patch);
+        Object.assign(row, patch);
+        row.version++;
+      }
+      return Response.json(row);
+    },
+  });
+  const d = await store.load();
+  await store.save(d);
+  await store.save(d);
+  assert.equal(patches.length, 1);
+  assert.deepEqual(secretCodec(key).open(row.encrypted), { token: botToken });
+  const again = await store.load();
+  assert.deepEqual(again.data, d.data);
+  again.data.quotaRefreshClaims.a++;
+  await store.save(again);
+  assert.deepEqual(Object.keys(patches[1]).sort(), ["claims", "version"]);
+  assert.equal((await store.load()).data.quotaRefreshClaims.a, 2);
 });

@@ -9,19 +9,30 @@ import (
 
 type integrationDocument struct {
 	Version   int64  `json:"version"`
+	Claims    string `json:"claims,omitempty"`
+	Alerts    string `json:"alerts,omitempty"`
 	Encrypted string `json:"encrypted"`
 }
 
 func (s *Server) integrations(ctx context.Context) (integrationDocument, error) {
 	var d integrationDocument
-	err := s.Pool.QueryRow(ctx, "SELECT version,encrypted FROM affinity_router.integrations WHERE singleton").Scan(&d.Version, &d.Encrypted)
+	err := s.Pool.QueryRow(ctx, "SELECT version,encrypted,claims,alerts FROM affinity_router.integrations WHERE singleton").Scan(&d.Version, &d.Encrypted, &d.Claims, &d.Alerts)
 	return d, err
 }
 func (s *Server) saveIntegrations(ctx context.Context, d integrationDocument) (integrationDocument, error) {
-	if len(d.Encrypted) > 262144 || len(d.Encrypted) < 40 {
+	size := len(d.Encrypted) + len(d.Claims) + len(d.Alerts)
+	if size == 0 || size > 263168 {
+		return d, errors.New("invalid integration patch size")
+	}
+	for _, blob := range []string{d.Encrypted, d.Claims, d.Alerts} {
+		if blob != "" && len(blob) < 40 {
+			return d, errors.New("invalid encrypted integration configuration")
+		}
+	}
+	if d.Version < 0 {
 		return d, errors.New("invalid encrypted integration configuration")
 	}
-	err := s.Pool.QueryRow(ctx, "UPDATE affinity_router.integrations SET version=version+1,encrypted=$1 WHERE singleton AND version=$2 RETURNING version", d.Encrypted, d.Version).Scan(&d.Version)
+	err := s.Pool.QueryRow(ctx, `UPDATE affinity_router.integrations SET version=version+1,encrypted=COALESCE(NULLIF($1,''),encrypted), claims=COALESCE(NULLIF($3,''),claims),alerts=COALESCE(NULLIF($4,''),alerts) WHERE singleton AND version=$2 RETURNING version`, d.Encrypted, d.Version, d.Claims, d.Alerts).Scan(&d.Version)
 	return d, err
 }
 func (s *Server) integrationLease(ctx context.Context, owner string) (map[string]bool, error) {
@@ -35,12 +46,15 @@ func (s *Server) integrationLease(ctx context.Context, owner string) (map[string
 	}
 	return map[string]bool{"granted": err == nil}, err
 }
-func (s *Server) integrationSummary(ctx context.Context) (map[string]any, error) {
+func (s *Server) integrationSummary(ctx context.Context, daily bool) (map[string]any, error) {
 	result := map[string]any{}
 	for name, query := range map[string]string{
 		"daily":  `SELECT json_build_object('requests',count(*),'tokens',COALESCE(sum(reported_total),0)::text,'unknown',count(*) FILTER(WHERE reported_total IS NULL),'failed',count(*) FILTER(WHERE outcome='failed')) FROM affinity_router.usage_events WHERE started_at>=now()-interval '24 hours'`,
 		"quotas": `SELECT COALESCE(json_agg(t),'[]') FROM (SELECT account_id,provider,windows,observed_at,error FROM affinity_router.quota_snapshots) t`,
 	} {
+		if name == "daily" && !daily {
+			continue
+		}
 		var raw []byte
 		if err := s.Pool.QueryRow(ctx, query).Scan(&raw); err != nil {
 			return nil, err

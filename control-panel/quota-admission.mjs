@@ -10,6 +10,7 @@ export function createQuotaAdmission({ store, now = Date.now }) {
       const d = await store.load();
       d.data.quotaRefreshClaims ??= {};
       const result = fn(d.data.quotaRefreshClaims);
+      if (result?.granted === false || result === false) return result;
       try {
         await store.save(d);
         return result;
@@ -41,10 +42,10 @@ export function createQuotaAdmission({ store, now = Date.now }) {
     finish(admission, nextAttemptAt, result) {
       return update((claims) => {
         const old = claims[admission.id];
-        if (old?.claim === admission.claim) {
-          old.nextAttemptAt = Math.max(old.nextAttemptAt, nextAttemptAt);
-          old.result = result;
-        }
+        if (old?.claim !== admission.claim) return false;
+
+        old.nextAttemptAt = Math.max(old.nextAttemptAt, nextAttemptAt);
+        old.result = result;
       });
     },
   };
