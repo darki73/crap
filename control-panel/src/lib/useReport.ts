@@ -8,6 +8,7 @@ export function useReport<T>(path: string, enabled = true) {
   const [snapshot, setSnapshot] = useState<{
     path: string;
     data?: T;
+    elapsed?: number;
     error?: string;
   }>();
   const [loading, setLoading] = useState(true);
@@ -19,8 +20,14 @@ export function useReport<T>(path: string, enabled = true) {
       active.current = controller;
       setLoading(true);
       try {
+        const start = performance.now();
         const data = await api<T>(path, { signal: controller.signal });
-        if (!controller.signal.aborted) setSnapshot({ path, data });
+        if (!controller.signal.aborted)
+          setSnapshot({
+            path,
+            data,
+            elapsed: Math.round(performance.now() - start),
+          });
       } catch (e) {
         if (!controller.signal.aborted)
           setSnapshot((old) => ({
@@ -53,6 +60,7 @@ export function useReport<T>(path: string, enabled = true) {
   const current = snapshot?.path === path ? snapshot : undefined;
   return {
     data: current?.data,
+    elapsed: current?.elapsed,
     error: current?.error,
     loading: enabled && (loading || !current),
     refresh: () => read(true),

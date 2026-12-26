@@ -44,3 +44,32 @@ OAuth codes, keys, bot tokens, full emails, prompts and database dumps.
 For interrupted writes or rejected delivery, preserve the files and take a backup
 before repair. Do not delete queue records merely to make readiness green.
 [Operations](../deploy/OPERATIONS.md) covers draining, encrypted recovery and rollback.
+
+## Measuring slow dashboard requests
+
+Token Ledger and Routing & Affinity show the duration of the last successful
+refresh, including network transfer and JSON decoding. For a breakdown, open
+the browser's Network tab, refresh the page and inspect the report request
+under `/api/affinity/`. Its `Server-Timing` header reports milliseconds.
+
+- `db` covers acquiring a PostgreSQL connection and reading the report.
+- `control` includes that database work and the request to the control service.
+- `credentials` and `plugins` measure optional management lookups.
+- `panel` measures the panel's work up to response serialization.
+
+These operations overlap. Compare their durations without adding them.
+A slow management lookup can delay an otherwise fast ledger query. If the
+browser time is much higher than the panel time, check the network path,
+response transfer and browser load. Timings contain no account identifiers.
+
+The normal migration step builds the routing indexes and seeds the pending
+pricing queue once from complete events without estimates. Allow time for this
+initial scan before starting traffic. Routine pricing repairs visit pending
+keys in batches. Missing rates and unresolved cache durations can keep events
+pending. A pending price is independent of the plugin delivery queue.
+
+Upgrade the panel, gateway, plugin and control together. Existing integration
+settings remain readable and split into separately encrypted settings, quota
+claims and alert state on the next save. Retain the original identity key
+and take a pre-upgrade backup for rollback. No new services or settings are
+required.

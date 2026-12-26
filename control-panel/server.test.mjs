@@ -211,6 +211,7 @@ test("affinity bridge isolates control credentials and only exposes allowed oper
   const control = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    res.setHeader("Server-Timing", "db;dur=1.23");
     requests.push({
       path: req.url,
       auth: req.headers.authorization,
@@ -286,6 +287,9 @@ test("affinity bridge isolates control credentials and only exposes allowed oper
         headers,
       });
       const payload = await response.json();
+      const timing = response.headers.get("server-timing");
+      for (const name of ["db", "credentials", "plugins", "control", "panel"])
+        assert.ok(timing.includes(name + ";dur="), timing);
       assert.equal(payload.pluginRegistered, true);
       assert.deepEqual(Object.values(payload.accountLabels), ["a•••@e•••"]);
       assert.equal(requests.at(-1).path, "/" + page);

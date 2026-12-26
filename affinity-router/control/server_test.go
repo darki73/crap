@@ -98,6 +98,9 @@ func TestControlIntegration(t *testing.T) {
 	if out = call("GET", "/state", nil, s.Token); out.Code != 200 {
 		t.Fatal(out.Body.String())
 	}
+	if !strings.HasPrefix(out.Header().Get("Server-Timing"), "db;dur=") {
+		t.Fatal("missing report timing")
+	}
 	if strings.Contains(out.Body.String(), rawID) {
 		t.Fatal("raw account identity leaked")
 	}

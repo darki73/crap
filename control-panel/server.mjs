@@ -427,6 +427,12 @@ export function createPanelServer({
                 return json(400, { error: "Invalid request cursor." });
               target.searchParams.set("before", before);
             }
+            const start = performance.now();
+            const timings = [];
+            const elapsed = (name, since) =>
+              timings.push(
+                name + ";dur=" + (performance.now() - since).toFixed(2),
+              );
             const withLabels = [
               "/affinity/state",
               "/affinity/ledger",
@@ -436,6 +442,7 @@ export function createPanelServer({
             // Resolve labels and registration concurrently with the report.
             // An offline proxy must not hide the durable history.
             async function lookup(route) {
+              const since = performance.now();
               try {
                 const r = await fetch(
                   new URL("/v8/management/" + route, upstreamURL),
@@ -447,10 +454,12 @@ export function createPanelServer({
                 return r.ok ? await r.json() : null;
               } catch {
                 return null;
+              } finally {
+                elapsed(route, since);
               }
             }
-            const [result, credentials, host] = await Promise.all([
-              fetch(target, {
+            async function report() {
+              const result = await fetch(target, {
                 method: req.method,
                 headers: {
                   Authorization: `Bearer ${affinityToken}`,
@@ -458,11 +467,18 @@ export function createPanelServer({
                 },
                 body,
                 redirect: "error",
-              }),
+              });
+              const value = await result.json();
+              elapsed("control", start);
+              const db = result.headers.get("Server-Timing");
+              if (db && /^db;dur=\d{1,10}\.\d{2}$/.test(db)) timings.push(db);
+              return { result, value };
+            }
+            const [{ result, value }, credentials, host] = await Promise.all([
+              report(),
               withLabels && affinityIdentityKey ? lookup("credentials") : null,
               withPlugin ? lookup("plugins") : null,
             ]);
-            const value = await result.json();
             if (result.ok && withLabels)
               value.accountLabels = accountLabels(
                 Array.isArray(credentials?.files) ? credentials.files : [],
@@ -477,6 +493,10 @@ export function createPanelServer({
                     plugin.registered &&
                     plugin.effective_enabled,
                 );
+            if (req.method === "GET") {
+              elapsed("panel", start);
+              res.setHeader("Server-Timing", timings.join(", "));
+            }
             return json(result.status, value);
           } catch {
             return json(503, {

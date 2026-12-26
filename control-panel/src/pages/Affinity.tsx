@@ -163,6 +163,7 @@ export function Affinity({
     loading,
     error: readError,
     refresh: load,
+    elapsed,
   } = useReport<State>("/affinity/" + tab);
   const error = saveError || readError;
   const busy = loading || saving;
@@ -207,10 +208,23 @@ export function Affinity({
             : "Keep conversations together. Make every account decision explainable."
         }
         action={
-          <Button disabled={busy} onClick={() => void load()}>
-            <RefreshCw size={15} className={busy ? "animate-spin" : ""} />
-            {tab === "ledger" ? "Refresh ledger" : "Refresh routing"}
-          </Button>
+          <div className="flex items-center gap-3">
+            {elapsed != null && (
+              <span
+                className="text-xs text-muted-foreground tabular-nums"
+                title="Last successful refresh including network time"
+              >
+                Loaded in{" "}
+                {elapsed < 1000
+                  ? elapsed + " ms"
+                  : (elapsed / 1000).toFixed(1) + " s"}
+              </span>
+            )}
+            <Button disabled={busy} onClick={() => void load()}>
+              <RefreshCw size={15} className={busy ? "animate-spin" : ""} />
+              {tab === "ledger" ? "Refresh ledger" : "Refresh routing"}
+            </Button>
+          </div>
         }
       />
       {error && (

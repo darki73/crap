@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -228,7 +229,9 @@ func (s *Server) Handler() http.Handler {
 				respond(w, 400, map[string]string{"error": "invalid request cursor"})
 				return
 			}
+			start := time.Now()
 			result, err = s.report(r.Context(), r.URL.Path, cursor)
+			w.Header().Set("Server-Timing", fmt.Sprintf("db;dur=%.2f", float64(time.Since(start))/float64(time.Millisecond)))
 		case "PUT /policy":
 			var p policy.Config
 			err = decode(w, r, &p)
