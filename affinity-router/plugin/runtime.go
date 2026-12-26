@@ -3,6 +3,8 @@
 package plugin
 
 import (
+	"golang.org/x/sync/errgroup"
+
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
@@ -41,6 +43,8 @@ type Runtime struct {
 	stop                       chan struct{}
 	mu                         sync.Mutex
 	spoolMu                    sync.Mutex
+	lastBeat                   time.Time
+	lastPending, lastRejected  int
 	SpoolMaxBytes              int64
 	SpoolMaxFiles              int
 }
@@ -200,64 +204,91 @@ func (r *Runtime) enqueue(path string, body any) error {
 	return syncDirectory(r.Spool)
 }
 func (r *Runtime) worker() {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	delay := time.NewTimer(0)
+	defer delay.Stop()
 	for {
 		select {
 		case <-r.stop:
 			return
-		case <-ticker.C:
-			r.flush()
+		case <-delay.C:
+			next := r.flush()
+			delay.Reset(next)
 		}
 	}
 }
-func (r *Runtime) flush() {
+
+// Drain a backlog in bounded groups. A transient failure always backs off,
+// even if other events are still arriving.
+func (r *Runtime) flush() time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	const interval = 2 * time.Second
+	r.spoolMu.Lock()
 	files, err := os.ReadDir(r.Spool)
 	if err != nil {
-		return
+		r.spoolMu.Unlock()
+		return interval
 	}
 	pending, rejected := 0, 0
+	var paths []string
 	for _, f := range files {
 		if strings.HasSuffix(f.Name(), ".rejected") {
 			rejected++
 		}
 		if strings.HasSuffix(f.Name(), ".json") {
 			pending++
-		}
-	}
-	if r.spoolHealth() != nil {
-		rejected++
-	}
-	_ = r.call("/heartbeat", map[string]any{"ReplicaID": r.Replica, "Pending": pending, "Rejected": rejected}, nil)
-	processed := 0
-	for _, f := range files {
-		if !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		if processed >= 100 {
-			break
-		}
-		processed++
-		path := filepath.Join(r.Spool, f.Name())
-		raw, errRead := os.ReadFile(path)
-		if errRead != nil {
-			continue
-		}
-		var event queued
-		if json.Unmarshal(raw, &event) != nil {
-			_ = os.Rename(path, path+".rejected")
-			continue
-		}
-		if errSend := r.call(event.Path, event.Body, nil); errSend != nil {
-			if strings.Contains(errSend.Error(), "status 409") || strings.Contains(errSend.Error(), "status 422") {
-				_ = os.Rename(path, path+".rejected")
+			if len(paths) < 100 {
+				paths = append(paths, filepath.Join(r.Spool, f.Name()))
 			}
-			continue
 		}
-		_ = os.Remove(path)
 	}
+	// Admission always probes. The idle worker needs a health probe only
+	// when it renews its 30-second lease, or when the backlog changes.
+	pulse := time.Since(r.lastBeat) >= 8*time.Second || pending != r.lastPending || rejected != r.lastRejected
+	unhealthy := pulse && rejected == 0 && r.checkSpool(files) != nil
+	r.spoolMu.Unlock()
+	if pulse {
+		reported := rejected
+		if unhealthy {
+			reported++
+		}
+		if r.call("/heartbeat", map[string]any{"ReplicaID": r.Replica, "Pending": pending, "Rejected": reported}, nil) == nil {
+			r.lastBeat, r.lastPending, r.lastRejected = time.Now(), pending, reported
+		}
+	}
+	var batch errgroup.Group
+	batch.SetLimit(4)
+	for _, path := range paths {
+		batch.Go(func() error { return r.deliver(path) })
+	}
+	if batch.Wait() == nil && pending > len(paths) {
+		return 50 * time.Millisecond
+	}
+	return interval
+}
+
+func (r *Runtime) deliver(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var event queued
+	reject := json.Unmarshal(raw, &event) != nil
+	if !reject {
+		if err = r.call(event.Path, event.Body, nil); err != nil {
+			reject = strings.Contains(err.Error(), "status 409") || strings.Contains(err.Error(), "status 422")
+			if !reject {
+				return err
+			}
+		}
+	}
+	// Keep concurrent capacity checks consistent with file removal/quarantine.
+	r.spoolMu.Lock()
+	defer r.spoolMu.Unlock()
+	if reject {
+		return os.Rename(path, path+".rejected")
+	}
+	return os.Remove(path)
 }
 
 func (r *Runtime) Usage(u Usage) storage.UsageEvent {

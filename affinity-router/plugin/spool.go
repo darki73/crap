@@ -17,16 +17,21 @@ const defaultSpoolFiles = 10000
 func (r *Runtime) spoolHealth() error {
 	r.spoolMu.Lock()
 	defer r.spoolMu.Unlock()
+	files, err := os.ReadDir(r.Spool)
+	if err != nil {
+		return err
+	}
+	return r.checkSpool(files)
+}
+
+// Caller holds spoolMu.
+func (r *Runtime) checkSpool(files []os.DirEntry) error {
 	maxBytes, maxFiles := r.SpoolMaxBytes, r.SpoolMaxFiles
 	if maxBytes <= 0 {
 		maxBytes = defaultSpoolBytes
 	}
 	if maxFiles <= 0 {
 		maxFiles = defaultSpoolFiles
-	}
-	files, err := os.ReadDir(r.Spool)
-	if err != nil {
-		return err
 	}
 	var total int64
 	for _, file := range files {
@@ -97,7 +102,7 @@ func (r *Runtime) recoverSpool() error {
 		}
 		var q queued
 		destination := strings.TrimSuffix(path, ".tmp") + ".json"
-		if json.Unmarshal(raw, &q) != nil || !json.Valid(q.Body) || (q.Path != "/usage" && q.Path != "/journal" && q.Path != "/cache-observations") {
+		if json.Unmarshal(raw, &q) != nil || !json.Valid(q.Body) || (q.Path != "/usage" && q.Path != "/journal" && q.Path != "/cache-observations" && q.Path != "/quotas") {
 			destination = path + ".rejected"
 		}
 		if _, err := os.Stat(destination); !os.IsNotExist(err) {

@@ -1,8 +1,11 @@
 package plugin
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -33,7 +36,7 @@ func TestSpoolCapacityStopsAdmissionButPreservesCompletions(t *testing.T) {
 
 func TestRecoverInterruptedSpoolWrites(t *testing.T) {
 	r := &Runtime{Spool: t.TempDir()}
-	for name, body := range map[string]string{"pending-valid.tmp": `{"Path":"/journal","Body":{"ID":"fixture"}}`, "pending-partial.tmp": `{"Path":`, "probe-leftover": ""} {
+	for name, body := range map[string]string{"pending-quota.tmp": `{"Path":"/quotas","Body":{}}`, "pending-valid.tmp": `{"Path":"/journal","Body":{"ID":"fixture"}}`, "pending-partial.tmp": `{"Path":`, "probe-leftover": ""} {
 		if err := os.WriteFile(filepath.Join(r.Spool, name), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +44,7 @@ func TestRecoverInterruptedSpoolWrites(t *testing.T) {
 	if err := r.recoverSpool(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"pending-valid.json", "pending-partial.tmp.rejected"} {
+	for _, name := range []string{"pending-quota.json", "pending-valid.json", "pending-partial.tmp.rejected"} {
 		if _, err := os.Stat(filepath.Join(r.Spool, name)); err != nil {
 			t.Fatal("lost recovered record", err)
 		}
@@ -63,5 +66,33 @@ func TestUnavailableSpoolRejectsBeforeControlCall(t *testing.T) {
 	result := response.(map[string]any)
 	if result["Terminate"] != true || result["StatusCode"] != 503 {
 		t.Fatal("unavailable spool admitted work")
+	}
+}
+
+func TestWorkerCoalescesIdleHeartbeatsAndDrainsBacklog(t *testing.T) {
+	var heartbeats, events atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/heartbeat" {
+			heartbeats.Add(1)
+		} else {
+			events.Add(1)
+		}
+	}))
+	defer server.Close()
+	r := &Runtime{Spool: t.TempDir(), URL: server.URL, Client: server.Client()}
+	r.flush()
+	r.flush()
+	if heartbeats.Load() != 1 {
+		t.Fatal("redundant idle heartbeat")
+	}
+	for range 12 {
+		if err := r.enqueue("/journal", map[string]string{"ID": "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.flush()
+	r.flush()
+	if events.Load() != 12 || heartbeats.Load() != 3 {
+		t.Fatal("missed event or pending transition", events.Load(), heartbeats.Load())
 	}
 }
